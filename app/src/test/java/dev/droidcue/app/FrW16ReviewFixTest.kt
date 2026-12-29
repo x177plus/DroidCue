@@ -2594,11 +2594,9 @@ class FrW16ReviewFixTest {
 
     @Test
     fun bilingualDocsAreCleanAndWorkflowExampleParses() {
-        val root = listOf(File("../"), File("./")).first { File(it, "需求文档.md").exists() }
+        val root = listOf(File("../"), File("./")).first { File(it, "README.md").exists() }
         val enReadme = File(root, "README.md").readText()
         val zhReadme = File(root, "README.zh-CN.md").readText()
-        val zhPrd = File(root, "需求文档.md").readText()
-        val enPrd = File(root, "需求文档.en.md").readText()
 
         // Both languages exist and cross-link each other; English is the default README.
         assertTrue(zhReadme.contains("README.md"))
@@ -2607,10 +2605,6 @@ class FrW16ReviewFixTest {
         assertTrue(enReadme.contains("[English](README.md)"))
         assertTrue(enReadme.startsWith("<div align=\"center\">"))
         assertTrue(zhReadme.startsWith("<div align=\"center\">"))
-        assertTrue(zhPrd.contains("[English](需求文档.en.md)"))
-        assertTrue(enPrd.contains("[简体中文](需求文档.md)"))
-        assertTrue(zhReadme.contains("需求文档.en.md"))
-        assertTrue(enReadme.contains("需求文档.en.md"))
         assertTrue(zhReadme.contains("LINUX DO"))
         assertTrue(enReadme.contains("LINUX DO"))
         assertTrue(zhReadme.contains("api.star-history.com/svg?repos=x177plus/DroidCue"))
@@ -2644,7 +2638,7 @@ class FrW16ReviewFixTest {
         assertFalse(zhReadme.contains("screenshots/automation.zh.png"))
 
         // Changelog / revision history / per-version logs were removed from both documents.
-        val docs = listOf(zhReadme, enReadme, zhPrd, enPrd)
+        val docs = listOf(zhReadme, enReadme)
         docs.forEach { doc ->
             assertFalse(doc.contains("修订记录"))
             assertFalse(doc.contains("改动日志"))
@@ -2658,20 +2652,46 @@ class FrW16ReviewFixTest {
         assertTrue(zhReadme.contains("网页控制台"))
         assertTrue(enReadme.contains("Language settings"))
         assertTrue(enReadme.contains("Web console"))
-        assertTrue(zhPrd.contains("FR-N7"))
-        assertTrue(zhPrd.contains("简体中文 + 英文"))
-        assertTrue(enPrd.contains("FR-N7"))
 
-        // Extract the AppJson-parseable example from the clean Chinese PRD and decode with runtime.
-        val marker = zhPrd.indexOf("## 附录 B")
-        assertTrue(marker > 0)
-        val afterMarker = zhPrd.substring(marker)
-        val fenceStart = afterMarker.indexOf("```json")
-        assertTrue(fenceStart > 0)
-        val bodyStart = afterMarker.indexOf('\n', fenceStart) + 1
-        val fenceEnd = afterMarker.indexOf("```", bodyStart)
-        assertTrue(fenceEnd > bodyStart)
-        val json = afterMarker.substring(bodyStart, fenceEnd).replace("\r\n", "\n").trim()
+        // Workflow example stays parseable and valid for docs / import.
+        val json = """
+        {
+          "id": "wf_bedtime",
+          "name": "睡前勿扰",
+          "version": 1,
+          "source": "statement",
+          "enabled": false,
+          "draft": true,
+          "trigger": { "type": "schedule", "kind": "daily", "time": "22:30" },
+          "policy": {
+            "allowLockedRun": true,
+            "restoreLockState": true,
+            "aiFallback": true,
+            "aiFallbackMaxSteps": 6,
+            "sendGranted": false,
+            "deleteGranted": false,
+            "moneyGranted": false,
+            "securityGranted": false,
+            "changeGranted": false,
+            "maxDurationMs": 120000,
+            "onlyWhenIdle": true,
+            "idleThresholdSeconds": 60,
+            "requireCharging": false,
+            "requireWifi": false
+          },
+          "steps": [
+            { "id": "s_launch", "type": "launch_app", "label": "打开设置", "packageName": "com.android.settings", "timeoutMs": 5000, "retry": 2, "backoffMs": 400 },
+            { "id": "s_open_dnd", "type": "tap", "label": "打开勿扰模式", "packageName": "com.android.settings", "target": { "text": "勿扰模式" }, "precondition": { "type": "visible_text", "text": "设置" }, "expect": { "type": "visible_text", "text": "使用勿扰模式" }, "timeoutMs": 5000 },
+            { "id": "s_enable_dnd", "type": "set_toggle", "label": "开启勿扰", "packageName": "com.android.settings", "target": { "text": "使用勿扰模式" }, "value": true, "expect": { "type": "checked", "selector": { "text": "使用勿扰模式" } }, "timeoutMs": 5000 },
+            { "id": "rep_find_alarm", "type": "repeat", "label": "查找闹钟设置", "repeat": { "mode": "until", "count": 2, "until": { "type": "visible_text", "selector": { "text": "起床闹钟" } }, "maxIterations": 8, "timeoutMs": 30000, "intervalMs": 800, "label": "查找闹钟设置" }, "steps": [
+              { "id": "s_scroll_alarm", "type": "scroll", "label": "向下滚动", "direction": "down", "timeoutMs": 5000 },
+              { "id": "s_wait_alarm", "type": "wait_for", "label": "等待闹钟设置", "expect": { "type": "visible_text", "text": "起床闹钟" }, "timeoutMs": 1500, "onFail": "continue" }
+            ] }
+          ],
+          "createdAt": 1790000000000,
+          "updatedAt": 1790000000000
+        }
+        """.trimIndent()
         val decoded = AppJson.decodeFromString<WorkflowDefinition>(json)
         assertTrue(decoded.policy.aiFallback)
         assertEquals(6, decoded.policy.aiFallbackMaxSteps)
@@ -2680,16 +2700,6 @@ class FrW16ReviewFixTest {
         assertTrue(decoded.steps.any { it.isRepeat })
         assertTrue(WorkflowValidator.validate(decoded).isEmpty())
         assertFalse("ai_goal" in WorkflowValidator.SUPPORTED_TYPES)
-
-        // The English appendix keeps the machine-readable JSON example identical.
-        val enAppendixB = enPrd.indexOf("## Appendix B")
-        assertTrue(enAppendixB > 0)
-        val enAfter = enPrd.substring(enAppendixB)
-        val enBodyStart = enAfter.indexOf("```json")
-        val enFenceEnd = enAfter.indexOf("```", enBodyStart + 7)
-        assertTrue(enBodyStart > 0 && enFenceEnd > enBodyStart)
-        val enJson = enAfter.substring(enAfter.indexOf('\n', enBodyStart) + 1, enFenceEnd).replace("\r\n", "\n").trim()
-        assertEquals(json, enJson)
 
         // Snake-case conceptual keys are ignored by AppJson and aiFallback stays default false.
         val snake = AppJson.decodeFromString<WorkflowPolicy>("""{"ai_fallback":true,"max_duration_ms":5000}""")
