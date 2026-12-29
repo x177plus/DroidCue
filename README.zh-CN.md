@@ -28,7 +28,8 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 > DroidCue 目前仍处于实验性阶段。不同厂商、Android 版本、App 界面变化、模型表现以及无障碍能力限制，都可能导致操作失败、行为异常或出现 Bug。请谨慎测试，避免在无人看管的情况下执行高风险操作。遇到问题时，欢迎到 [GitHub Issues](https://github.com/x177plus/DroidCue/issues) 反馈，并附上设备型号、Android 版本、DroidCue 版本、复现步骤以及相关日志或截图。
 
 > 文档语言：[简体中文](README.zh-CN.md) · [English](README.md)  
-> 需求文档：[简体中文](需求文档.md) · [English](需求文档.en.md)
+> 需求文档：[简体中文](需求文档.md) · [English](需求文档.en.md)  
+> 官网：[app.177.plus/DroidCue](https://app.177.plus/DroidCue/)
 
 ![DroidCue 能力一览：输入、手机端 Agent Core、输出与安全边界](./assets/diagrams/capabilities.zh.png)
 

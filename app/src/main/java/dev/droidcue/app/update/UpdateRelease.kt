@@ -16,6 +16,8 @@ object UpdateConfig {
     const val REPO_NAME = "DroidCue"
     const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+    const val WEBSITE_URL = "https://app.177.plus/DroidCue/"
+    const val ANDROID_DOWNLOAD_URL = "https://app.177.plus/DroidCue/?platform=android#download"
     const val USER_AGENT = "DroidCue"
     const val MAX_JSON_BYTES = 2L * 1024L * 1024L
     const val MAX_APK_BYTES = 300L * 1024L * 1024L

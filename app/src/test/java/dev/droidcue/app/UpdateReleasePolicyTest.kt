@@ -2,6 +2,7 @@ package dev.droidcue.app
 
 import dev.droidcue.app.update.LatestReleaseCheck
 import dev.droidcue.app.update.UpdateAsset
+import dev.droidcue.app.update.UpdateConfig
 import dev.droidcue.app.update.UpdateReleasePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -97,6 +98,12 @@ class UpdateReleasePolicyTest {
         )
         assertTrue(invalidCurrent is LatestReleaseCheck.Failure)
         assertEquals("当前版本号无法解析", (invalidCurrent as LatestReleaseCheck.Failure).message)
+    }
+
+    @Test
+    fun websiteAndDownloadUrlsFollowOrbDropSubpathFormat() {
+        assertEquals("https://app.177.plus/DroidCue/", UpdateConfig.WEBSITE_URL)
+        assertEquals("https://app.177.plus/DroidCue/?platform=android#download", UpdateConfig.ANDROID_DOWNLOAD_URL)
     }
 
     @Test

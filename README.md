@@ -28,7 +28,8 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 > DroidCue is still experimental. Device vendors, Android versions, app UI changes, model behavior, and accessibility limitations can cause actions to fail, behave unexpectedly, or contain bugs. Please test carefully and avoid unattended high-risk operations. If you run into a problem, please [open an issue](https://github.com/x177plus/DroidCue/issues) with your device model, Android version, DroidCue version, reproduction steps, and any useful logs or screenshots.
 
 > Documentation languages: [简体中文](README.zh-CN.md) · [English](README.md)  
-> Product requirements: [简体中文](需求文档.md) · [English](需求文档.en.md)
+> Product requirements: [简体中文](需求文档.md) · [English](需求文档.en.md)  
+> Official website: [app.177.plus/DroidCue](https://app.177.plus/DroidCue/)
 
 ![DroidCue capabilities: inputs, on-device Agent Core, outcomes and safety boundaries](./assets/diagrams/capabilities.en.png)
 

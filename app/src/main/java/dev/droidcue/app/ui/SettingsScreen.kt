@@ -1230,7 +1230,9 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(10.dp))
+                DividerLine()
+                Spacer(Modifier.height(10.dp))
                 val releaseUrl = when (val current = updateState) {
                     is UpdateState.Available -> current.release.htmlUrl
                     is UpdateState.Downloading -> current.release.htmlUrl
@@ -1238,14 +1240,31 @@ fun SettingsScreen(
                     is UpdateState.Error -> current.release?.htmlUrl ?: UpdateConfig.RELEASES_PAGE
                     else -> UpdateConfig.RELEASES_PAGE
                 }
-                TextAction(
-                    "查看 GitHub Releases",
-                    onClick = {
-                        if (!openExternalUrl(context, releaseUrl)) {
-                            vm.showToast("无法打开浏览器")
-                        }
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryButton(
+                        text = "打开官网",
+                        onClick = {
+                            if (!openExternalUrl(context, UpdateConfig.WEBSITE_URL)) {
+                                vm.showToast("无法打开浏览器")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        height = 36.dp,
+                    )
+                    SecondaryButton(
+                        text = "GitHub Releases",
+                        onClick = {
+                            if (!openExternalUrl(context, releaseUrl)) {
+                                vm.showToast("无法打开浏览器")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        height = 36.dp,
+                    )
+                }
             }
 
             Spacer(Modifier.height(20.dp))
