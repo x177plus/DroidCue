@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DroidCue</string>
+    <string name="accessibility_label">DroidCue screen control</string>
+    <string name="accessibility_desc">DroidCue reads the current screen through the accessibility service and performs taps, swipes, text input and app launches. WeChat (com.tencent.mm) is never read, captured or operated.</string>
+    <string name="task_channel_name">Task execution</string>
+    <string name="voice_channel_name">Live Commands</string>
+    <string name="recorder_channel_name">Action recording</string>
+    <string name="mcp_channel_name">Remote access</string>
+    <string name="live_channel_name">Live session</string>
+    <string name="notif_stop">Stop operation</string>
+    <string name="notif_end_voice">End live commands</string>
+    <string name="notif_end_live">End session</string>
+    <string name="notif_end_record">End recording</string>
+</resources>

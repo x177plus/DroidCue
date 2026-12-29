@@ -1,0 +1,68 @@
+# ---------------------------------------------------------------------------
+# Build outputs and caches
+# ---------------------------------------------------------------------------
+.gradle/
+.kotlin/
+build/
+/app/build/
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+*.hprof
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# ---------------------------------------------------------------------------
+# Local machine configuration / Android SDK path (never commit)
+# ---------------------------------------------------------------------------
+local.properties
+
+# ---------------------------------------------------------------------------
+# Signing keys and secrets — MUST stay local only
+# ---------------------------------------------------------------------------
+/keystore/
+/keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.crt
+*.p8
+secrets.properties
+google-services.json
+.env
+.env.*
+!.env.example
+
+# ---------------------------------------------------------------------------
+# Local design drafts and prototype materials (not part of the public repo)
+# ---------------------------------------------------------------------------
+/design/
+
+# ---------------------------------------------------------------------------
+# IDE / OS junk
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# ---------------------------------------------------------------------------
+# Local logs, screenshots, scratch files and temporary release artifacts
+# ---------------------------------------------------------------------------
+*.log
+*.tmp
+/.tmp-*/
+/tmp/
+/screenshots/
+/shot.png
+/.shot.png

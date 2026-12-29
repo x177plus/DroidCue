@@ -1,0 +1,3509 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>DroidCue 网页控制台</title>
+<style>
+  :root {
+    --bg: #f7f6f3;
+    --paper: #efeeeb;
+    --card: #ffffff;
+    --ink: #22201e;
+    --ink-soft: #44403c;
+    --muted: #77716a;
+    --line: #e0deda;
+    --line-strong: #c9c6c0;
+    --accent: #e4532b;
+    --accent-strong: #b93a16;
+    --accent-soft: #fbe5db;
+    --ok: #2c7457;
+    --ok-soft: #ddefe5;
+    --warn: #96610d;
+    --warn-soft: #f8edd4;
+    --danger: #b53831;
+    --danger-soft: #f9e3df;
+    --neutral-soft: #efeeeb;
+    --primary-bg: #22201e;
+    --primary-ink: #ffffff;
+    --shadow: 0 1px 2px rgba(34, 32, 30, 0.05);
+    --radius: 18px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .hidden { display: none !important; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+
+  /* Pair view */
+  .pair-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+  }
+  .pair-card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 24px;
+    box-shadow: var(--shadow);
+    padding: 32px 24px 24px;
+    text-align: center;
+  }
+  .brand-logo {
+    background-image: url("/logo.png");
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    flex: 0 0 auto;
+  }
+  .pair-card .brand-logo {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 14px;
+    border-radius: 16px;
+  }
+  .pair-card h1 { margin: 0 0 6px; font-size: 23px; letter-spacing: 0.3px; }
+  .pair-card .muted { margin: 0 0 20px; }
+  #pair-form { display: flex; flex-direction: column; gap: 12px; }
+  #pin-input {
+    width: 100%;
+    height: 58px;
+    border-radius: 14px;
+    border: 2px solid var(--line-strong);
+    background: transparent;
+    text-align: center;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 8px;
+    padding: 0 8px 0 16px;
+    outline: none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  #pin-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .pair-card .hint { margin: 18px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); }
+  .error-text { min-height: 22px; margin-top: 12px; font-size: 14px; color: var(--danger); font-weight: 500; }
+
+  /* Buttons */
+  .btn {
+    min-height: 46px;
+    border-radius: 13px;
+    border: 1px solid transparent;
+    padding: 0 16px;
+    font-size: 14px;
+    font-weight: 600;
+    background: var(--neutral-soft);
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary { background: var(--primary-bg); color: var(--primary-ink); }
+  .btn.primary:hover:not(:disabled) { opacity: 0.9; }
+  .btn.secondary { background: var(--card); border-color: var(--line-strong); }
+  .btn.secondary:hover:not(:disabled) { background: var(--paper); }
+  .btn.ghost { background: transparent; border-color: var(--line-strong); color: var(--ink-soft); }
+  .btn.ghost:hover:not(:disabled) { background: var(--paper); }
+  .btn.danger { background: var(--card); border-color: var(--danger); color: var(--danger); }
+  .btn.danger:hover:not(:disabled) { background: var(--danger-soft); }
+  .btn.mic { background: var(--card); border-color: var(--line-strong); flex: 1 1 auto; }
+  .btn.mic:hover:not(:disabled) { background: var(--paper); }
+  .btn.mic.recording {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(181, 56, 49, 0.35); }
+    50% { box-shadow: 0 0 0 8px rgba(181, 56, 49, 0); }
+  }
+  .btn.big { width: 100%; min-height: 52px; font-size: 17px; }
+
+  /* Main layout */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    padding: 10px 24px;
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar-inner {
+    max-width: 1560px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .topbar-title { display: flex; align-items: center; gap: 10px; font-size: 15px; min-width: 0; }
+  .topbar-logo { width: 30px; height: 30px; border-radius: 9px; }
+  .topbar-title strong { font-size: 16px; letter-spacing: -0.2px; white-space: nowrap; }
+  .topbar-title .console-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .topbar-title .device { color: var(--ink-soft); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-title .sep { color: var(--muted); }
+  .dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
+  .topbar .btn { min-height: 38px; padding: 0 14px; font-size: 13px; }
+
+  .shell {
+    max-width: 1560px;
+    margin: 0 auto;
+    padding: 14px 24px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(320px, 360px) minmax(0, 1fr) minmax(320px, 380px);
+    grid-template-areas:
+      "composer task screen"
+      "live task screen"
+      "live recent screen";
+    gap: 14px;
+    align-items: start;
+  }
+  #composer-card { grid-area: composer; }
+  #live-card { grid-area: live; }
+  #my-task-card { grid-area: task; }
+  #recent-card { grid-area: recent; }
+  #screen-card { grid-area: screen; position: sticky; top: 72px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 16px;
+    min-width: 0;
+  }
+  .card h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 10px;
+    font-size: 15px;
+    letter-spacing: 0.1px;
+  }
+  .card h2::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: var(--ink);
+    flex: 0 0 auto;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; }
+  .kicker { font-size: 11px; color: var(--muted); letter-spacing: 0.02em; white-space: nowrap; }
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    flex: 0 0 auto;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 0 12px;
+    min-height: 32px;
+    border-radius: 9px;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active { background: var(--primary-bg); color: var(--primary-ink); }
+  .task-pane { min-width: 0; }
+  .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; min-height: 0; }
+  .task-card #confirm-banner { margin: 0 0 12px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .empty { color: var(--muted); font-size: 14px; padding: 6px 0 2px; }
+
+  .banner {
+    border-radius: 13px;
+    padding: 11px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    background: var(--neutral-soft);
+    border: 1px solid var(--line-strong);
+    color: var(--ink-soft);
+  }
+  .banner.warning { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+  .banner.danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
+  /* Screen frame */
+  .screen-preview {
+    margin-top: 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--neutral-soft);
+    padding: 8px;
+    display: flex;
+    justify-content: center;
+  }
+  .screen-preview img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 320px);
+    width: auto;
+    height: auto;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+  }
+  .screen-note { margin: 10px 0 0; }
+
+  /* Status card */
+  .status-card { padding: 10px 14px; box-shadow: none; }
+  .status-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px 16px;
+  }
+  .status-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .status-label { font-size: 11px; color: var(--muted); letter-spacing: 0.4px; }
+  .status-value { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-value.ok { color: var(--ok); }
+  .status-value.warn { color: var(--warn); }
+
+  /* Input card */
+  #instruction-input {
+    width: 100%;
+    min-height: 104px;
+    resize: vertical;
+    border-radius: 13px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--card);
+    padding: 12px;
+    font-size: 15px;
+    line-height: 1.5;
+    outline: none;
+  }
+  #instruction-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .row { display: flex; gap: 10px; align-items: stretch; }
+  .actions { margin-top: 10px; }
+  .actions .btn.primary { flex: 0 0 110px; }
+  .check { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--ink-soft); cursor: pointer; user-select: none; }
+  .check input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .status-line { min-height: 20px; margin-top: 8px; font-size: 13px; color: var(--muted); word-break: break-word; }
+  .status-line.ok { color: var(--ok); }
+  .status-line.warn { color: var(--warn); }
+  .status-line.danger { color: var(--danger); }
+  .status-line.rec { color: var(--danger); font-weight: 600; }
+
+  /* Current task */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .badge.running { background: var(--accent-soft); color: var(--accent-strong); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .badge.danger { background: var(--danger-soft); color: var(--danger); }
+  .badge.neutral { background: var(--neutral-soft); color: var(--muted); }
+  .task-instruction { font-size: 16px; font-weight: 600; line-height: 1.5; margin-bottom: 12px; word-break: break-word; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; margin-bottom: 10px; }
+  .meta-label { display: block; font-size: 11px; color: var(--muted); letter-spacing: 0.4px; }
+  .meta-value { display: block; font-size: 13px; color: var(--ink-soft); word-break: break-word; }
+  .pending {
+    margin: 10px 0;
+    padding: 12px 14px;
+    border-radius: 13px;
+    background: var(--warn-soft);
+    border: 1.5px solid var(--warn);
+    color: var(--warn);
+  }
+  .pending-title { font-size: 14px; font-weight: 700; }
+  .pending-note { font-size: 12px; margin-top: 3px; opacity: 0.9; }
+  .pending.confirm { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+  .confirm-controls { margin-top: 8px; }
+  .confirm-controls .append-row { margin-top: 8px; }
+  .confirm-controls .append-row input { height: 40px; }
+  .confirm-voice-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .confirm-voice-row .btn { min-height: 36px; padding: 0 10px; font-size: 12px; }
+  .result {
+    margin-top: 10px;
+    padding: 11px 13px;
+    border-radius: 13px;
+    background: var(--neutral-soft);
+    border: 1px solid var(--line);
+  }
+  .result.danger { background: var(--danger-soft); border-color: var(--danger); }
+  .result-summary { font-size: 14px; word-break: break-word; }
+  .result.danger .result-summary { color: var(--danger); }
+  .result-stats { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .controls { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .controls .btn.danger { width: 100%; }
+  .append-row { display: flex; gap: 8px; }
+  .append-row input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 48px;
+    border-radius: 13px;
+    border: 1.5px solid var(--line-strong);
+    background: transparent;
+    padding: 0 12px;
+    font-size: 15px;
+    outline: none;
+  }
+  .append-row input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .append-row .btn { flex: 0 0 auto; }
+
+  /* Recent list */
+  .recent-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .recent-row:first-child { border-top: none; padding-top: 2px; }
+  .recent-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; background: var(--muted); }
+  .recent-dot.ok { background: var(--ok); }
+  .recent-dot.danger { background: var(--danger); }
+  .recent-dot.running { background: var(--accent); }
+  .recent-dot.warn { background: var(--warn); }
+  .recent-dot.neutral { background: var(--line-strong); }
+  .recent-main { min-width: 0; flex: 1 1 auto; }
+  .recent-row[role="button"] { cursor: pointer; }
+  .recent-row[role="button"]:hover .recent-title { text-decoration: underline; }
+  .recent-row[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+  .recent-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .recent-title { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+  .recent-status {
+    flex: 0 0 auto;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 19px;
+    white-space: nowrap;
+  }
+  .recent-status.running { background: var(--accent-soft); color: var(--accent-strong); }
+  .recent-status.warn { background: var(--warn-soft); color: var(--warn); }
+  .recent-status.ok { background: var(--ok-soft); color: var(--ok); }
+  .recent-status.danger { background: var(--danger-soft); color: var(--danger); }
+  .recent-status.neutral { background: var(--neutral-soft); color: var(--muted); }
+  .recent-meta { font-size: 12px; color: var(--muted); margin-top: 1px; }
+  .recent-error { font-size: 12px; color: var(--danger); margin-top: 2px; word-break: break-word; }
+
+  /* My instruction status card */
+  .my-task-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .btn.my-task-clear { min-height: 30px; padding: 0 10px; font-size: 12px; }
+  #my-task-id { margin: -4px 0 10px; word-break: break-all; }
+  .footer-note { font-size: 12px; line-height: 19px; color: var(--muted); text-align: center; margin: 2px 8px 0; }
+
+  /* Live instruction panel */
+  .live-intro { margin: 0 0 12px; }
+  .live-top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
+  .live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); flex: 0 0 auto; animation: pulse 1.2s ease-in-out infinite; }
+  .live-partial { padding: 12px 14px; border-radius: 12px; background: var(--neutral-soft); border: 1px solid var(--line); font-size: 18px; font-weight: 600; line-height: 1.4; min-height: 28px; margin-bottom: 10px; word-break: break-word; }
+  .live-mic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .live-mic-status { font-size: 12px; font-weight: 600; color: var(--muted); word-break: break-word; }
+  .live-mic-status.ok { color: var(--ok); }
+  .live-mic-status.warn { color: var(--warn); }
+  .live-mic-status.danger { color: var(--danger); }
+  .live-mic-row .btn { min-height: 34px; padding: 0 10px; font-size: 12px; }
+  .live-lines { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  .live-line { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; font-size: 13px; line-height: 1.45; }
+  .live-kind { flex: 0 0 auto; min-width: 44px; text-align: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--neutral-soft); color: var(--muted); }
+  .live-kind.instruction { background: var(--accent-soft); color: var(--accent-strong); }
+  .live-kind.append { background: var(--ok-soft); color: var(--ok); }
+  .live-kind.stop { background: var(--danger-soft); color: var(--danger); }
+  .live-kind.confirm { background: var(--ok-soft); color: var(--ok); }
+  .live-line-text { flex: 1 1 180px; min-width: 0; word-break: break-word; }
+  .live-line-status { flex: 0 0 auto; margin-left: auto; align-self: flex-start; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap; background: var(--neutral-soft); color: var(--muted); }
+  .live-line-status.running { background: var(--accent-soft); color: var(--accent-strong); }
+  .live-line-status.warn { background: var(--warn-soft); color: var(--warn); }
+  .live-line-status.ok { background: var(--ok-soft); color: var(--ok); }
+  .live-line-status.danger { background: var(--danger-soft); color: var(--danger); }
+  .live-line-status.neutral { background: var(--neutral-soft); color: var(--muted); }
+  .live-input-row { display: flex; gap: 8px; }
+  .live-input-row input { flex: 1 1 auto; min-width: 0; height: 48px; border-radius: 13px; border: 1.5px solid var(--line-strong); background: transparent; padding: 0 12px; font-size: 15px; outline: none; }
+  .live-input-row input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .live-input-row .btn { flex: 0 0 auto; }
+  .live-controls { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .live-controls .btn { min-height: 42px; padding: 0 12px; font-size: 13px; }
+  .live-controls .btn.recording { background: var(--danger); border-color: var(--danger); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+  .live-controls .btn.danger { margin-left: auto; }
+  .record-info { font-size: 12px; color: var(--danger); font-weight: 600; }
+  .record-info.idle { color: var(--muted); font-weight: 400; }
+
+  @media (max-width: 1239px) {
+    .workspace {
+      grid-template-columns: minmax(290px, 330px) minmax(0, 1fr);
+      grid-template-areas:
+        "composer task"
+        "live task"
+        "live screen"
+        "recent recent";
+    }
+    #screen-card { position: static; }
+    .screen-preview img { max-height: 60vh; }
+    .status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 899px) {
+    .topbar { padding: 9px 16px; }
+    .shell { padding: 12px 16px 32px; }
+    .workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "composer"
+        "task"
+        "screen"
+        "live"
+        "recent";
+    }
+    .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 520px) {
+    .live-input-row { flex-direction: column; }
+    .live-input-row .btn { width: 100%; }
+    .live-controls .btn.danger { margin-left: 0; }
+    .topbar { padding: 8px 12px; }
+    .topbar-title { gap: 8px; }
+    .topbar-title strong { font-size: 14px; }
+    .topbar-title .console-label { display: none; }
+    .topbar-title .sep { display: none; }
+    .shell { padding: 10px 10px 28px; }
+    .card { padding: 14px; }
+    .actions { flex-direction: column; }
+    .actions .btn.primary { flex: 1 1 auto; }
+    .append-row { flex-direction: column; }
+    .append-row .btn { width: 100%; }
+    .seg-btn { padding: 0 10px; }
+  }
+</style>
+</head>
+<body>
+
+<section id="pair-view" class="view pair-wrap">
+  <main class="pair-card">
+    <div class="brand-logo" aria-hidden="true"></div>
+    <h1>DroidCue 网页控制台</h1>
+    <p class="muted">输入手机上显示的 6 位访问码，与这台手机配对。</p>
+    <form id="pair-form" autocomplete="off" novalidate>
+      <input id="pin-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+             autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="••••••" aria-label="6 位访问码">
+      <button id="pair-btn" type="submit" class="btn primary big">连接</button>
+    </form>
+    <div id="pair-error" class="error-text" role="alert" aria-live="polite"></div>
+    <p class="hint">首次打开若提示「您的连接不是私密连接」，请点「高级」→「继续前往」（手机自签名证书，仅局域网使用）。</p>
+  </main>
+</section>
+
+<div id="main-view" class="view hidden">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-title">
+        <div class="brand-logo topbar-logo" aria-hidden="true"></div>
+        <strong>DroidCue</strong>
+        <span class="sep" aria-hidden="true">/</span>
+        <span class="console-label">网页控制台</span>
+        <span class="dot-live" aria-hidden="true"></span>
+        <span id="device-name" class="device">…</span>
+      </div>
+      <button id="logout-btn" type="button" class="btn ghost">退出配对</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="conn-banner" class="banner hidden" role="status">与手机断开，重试中…</div>
+    <div id="alert-banner" class="banner warning hidden" role="alert"></div>
+    <div id="foreground-banner" class="banner danger hidden" role="alert"></div>
+
+    <section class="card status-card" aria-label="手机状态">
+      <div class="status-grid">
+        <div class="status-item"><span class="status-label">无障碍</span><span id="status-accessibility" class="status-value">…</span></div>
+        <div class="status-item"><span class="status-label">AI 模型</span><span id="status-model" class="status-value">…</span></div>
+        <div class="status-item"><span class="status-label">离线语音</span><span id="status-speech" class="status-value">…</span></div>
+        <div class="status-item"><span class="status-label">OCR</span><span id="status-ocr" class="status-value">…</span></div>
+        <div class="status-item"><span class="status-label">前台应用</span><span id="status-foreground" class="status-value">…</span></div>
+        <div class="status-item"><span class="status-label">当前状态</span><span id="status-busy" class="status-value">…</span></div>
+      </div>
+    </section>
+
+    <div class="workspace">
+    <section class="card" id="composer-card" aria-label="发送指令">
+      <div class="card-head">
+        <h2>下达任务</h2>
+        <span class="kicker mono">输入或听写</span>
+      </div>
+      <textarea id="instruction-input" rows="3" maxlength="2000"
+        placeholder="输入要在手机上执行的任务，例如：打开设置，把屏幕亮度调到最高"></textarea>
+      <div class="row actions">
+        <button id="send-btn" type="button" class="btn primary">发送</button>
+        <button id="mic-btn" type="button" class="btn mic">🎤 点一下开始说话</button>
+      </div>
+      <label class="check"><input id="auto-send" type="checkbox"><span>识别后自动发送</span></label>
+      <div id="input-status" class="status-line" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card task-card" id="my-task-card" aria-label="任务状态">
+      <div class="card-head">
+        <h2>任务状态</h2>
+        <div class="seg" role="tablist" aria-label="任务视图">
+          <button id="task-tab-mine" type="button" class="seg-btn active" role="tab" aria-selected="true" aria-controls="pane-mine">我的指令</button>
+          <button id="task-tab-current" type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="pane-current">手机当前</button>
+        </div>
+      </div>
+      <div id="confirm-banner" class="pending confirm hidden" role="alert">
+        <div class="pending-title">⚠ 等待确认：<span id="confirm-action"></span></div>
+        <div id="confirm-note" class="pending-note"></div>
+        <div id="confirm-controls" class="confirm-controls">
+          <div class="append-row">
+            <input id="confirm-input" type="text" maxlength="64" placeholder="输入「允许」或「拒绝」" autocomplete="off" aria-label="确认输入">
+            <button id="confirm-submit-btn" type="button" class="btn secondary">确认</button>
+          </div>
+          <div class="confirm-voice-row">
+            <button id="confirm-voice-btn" type="button" class="btn ghost">🎤 语音确认</button>
+            <span id="confirm-voice-status" class="pending-note" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
+      <div id="pane-mine" class="task-pane" role="tabpanel" aria-labelledby="task-tab-mine">
+        <div class="pane-head">
+          <span id="my-task-badge" class="badge hidden"></span>
+          <button id="my-task-clear-btn" type="button" class="btn ghost my-task-clear hidden" aria-label="清除我的指令状态">清除</button>
+        </div>
+      <div id="my-task-empty" class="empty">发送指令后，这里会持续显示你刚提交这条指令的独立状态与结果。</div>
+      <div id="my-task-body" class="hidden" aria-live="polite">
+        <div id="my-task-instruction" class="task-instruction"></div>
+        <div id="my-task-id" class="muted small mono"></div>
+        <div class="meta-grid">
+          <div><span class="meta-label">状态</span><span id="my-task-status-text" class="meta-value"></span></div>
+          <div><span class="meta-label">步骤进度</span><span id="my-task-step" class="meta-value"></span></div>
+          <div><span class="meta-label">最近动作</span><span id="my-task-last-action" class="meta-value"></span></div>
+          <div><span class="meta-label">所在 App</span><span id="my-task-app" class="meta-value"></span></div>
+          <div><span class="meta-label">耗时</span><span id="my-task-elapsed" class="meta-value mono"></span></div>
+        </div>
+        <div id="my-task-pending" class="pending hidden" role="alert">
+          <div class="pending-title"><span id="my-task-pending-label">需要处理：</span><span id="my-task-pending-title"></span></div>
+          <div id="my-task-pending-note" class="pending-note"></div>
+        </div>
+        <div id="my-task-result" class="result hidden"></div>
+        <div id="my-task-status-line" class="status-line" role="status" aria-live="polite"></div>
+      </div>
+      </div>
+      <div id="pane-current" class="task-pane hidden" role="tabpanel" aria-labelledby="task-tab-current">
+        <div class="pane-head">
+          <span id="task-badge" class="badge hidden"></span>
+          <span class="kicker mono">手机当前任务</span>
+        </div>
+        <div id="task-empty" class="empty">暂无任务</div>
+        <div id="task-body" class="hidden">
+          <div id="task-instruction" class="task-instruction"></div>
+          <div class="meta-grid">
+            <div><span class="meta-label">进度</span><span id="task-step" class="meta-value"></span></div>
+            <div><span class="meta-label">最近动作</span><span id="task-last-action" class="meta-value"></span></div>
+            <div><span class="meta-label">所在 App</span><span id="task-app" class="meta-value"></span></div>
+            <div><span class="meta-label">耗时</span><span id="task-elapsed" class="meta-value mono"></span></div>
+          </div>
+          <div id="pending-banner" class="pending hidden" role="alert">
+            <div class="pending-title">⚠ 手机需要处理：<span id="pending-message"></span></div>
+            <div class="pending-note">请在手机上完成上述处理（这不是允许/拒绝确认）；完成后可继续发送指令或等待任务结束。</div>
+          </div>
+          <div id="task-result" class="result hidden"></div>
+          <div id="task-controls" class="controls hidden">
+            <button id="stop-btn" type="button" class="btn danger">停止任务</button>
+            <div class="append-row">
+              <input id="append-input" type="text" maxlength="2000" placeholder="补充或修正指令…" autocomplete="off">
+              <button id="append-btn" type="button" class="btn secondary">发送补充</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="screen-card" aria-label="屏幕画面">
+      <div class="card-head">
+        <h2>屏幕画面</h2>
+        <span id="screen-caption" class="muted small">按需查看一帧</span>
+      </div>
+      <div class="row actions">
+        <button id="screen-btn" type="button" class="btn secondary">查看当前屏幕</button>
+        <button id="screen-clear-btn" type="button" class="btn ghost hidden">清除画面</button>
+      </div>
+      <div id="screen-status" class="status-line" role="status" aria-live="polite"></div>
+      <div id="screen-preview" class="screen-preview hidden">
+        <img id="screen-img" alt="手机当前屏幕画面">
+      </div>
+      <p class="muted small screen-note">点一次只获取手机当前这一帧，不会实时刷新；遇到密码/验证码输入框或安全页面会自动隐藏。</p>
+    </section>
+
+    <section class="card" id="live-card" aria-label="实时指令">
+      <div class="card-head">
+        <h2>实时指令</h2>
+        <span id="live-badge" class="badge hidden"></span>
+      </div>
+      <div id="live-idle">
+        <p class="muted small live-intro">开启后持续接收指令：网页麦克风的语音在手机端离线识别，每说完一句立即理解并执行（也可直接用下方文字输入）；运行中自动追加或修正，关闭实时时结束会话并自动保存录制片段。</p>
+        <button id="live-start-btn" type="button" class="btn primary big">▶ 开启实时指令</button>
+        <div id="live-start-status" class="status-line" role="status" aria-live="polite"></div>
+      </div>
+      <div id="live-phone-note" class="banner warning hidden">手机正在实时指令中；请先在手机上停止实时指令，再使用网页端。</div>
+      <div id="live-panel" class="hidden">
+        <div class="live-top">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-status-text" class="live-status-text">实时指令进行中 · 每句话立即执行</span>
+        </div>
+        <div class="live-mic-row">
+          <span id="live-mic-status" class="live-mic-status" role="status" aria-live="polite">语音连接中…</span>
+          <button id="live-mic-retry-btn" type="button" class="btn ghost hidden">重连语音</button>
+        </div>
+        <div id="live-partial" class="live-partial hidden"></div>
+        <div id="live-lines" class="live-lines"></div>
+        <div class="live-input-row">
+          <input id="live-text-input" type="text" maxlength="2000" placeholder="输入实时指令，回车立即执行" autocomplete="off" aria-label="实时指令文字输入">
+          <button id="live-send-btn" type="button" class="btn primary">发送</button>
+        </div>
+        <div class="live-controls">
+          <button id="record-btn" type="button" class="btn secondary">● 录制</button>
+          <span id="record-info" class="record-info mono"></span>
+          <button id="live-stop-btn" type="button" class="btn danger">停止实时</button>
+        </div>
+        <div id="live-text-status" class="status-line" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="card" id="recent-card" aria-label="最近任务">
+      <div class="card-head">
+        <h2>最近任务</h2>
+        <span class="muted small">最近 10 条</span>
+      </div>
+      <div id="recent-list"></div>
+    </section>
+    </div>
+
+    <p class="footer-note">网页只负责发送指令与查看进度；识别、决策、执行与确认都在手机上完成。请勿将本页面暴露到公网。</p>
+  </main>
+</div>
+
+<script>
+const API = {
+  async request(path, options) {
+    const opts = options || {};
+    const init = {
+      method: opts.method || 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: opts.headers || {}
+    };
+    if (opts.body !== undefined) init.body = opts.body;
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (err) {
+      const netErr = new Error('无法连接手机');
+      netErr.network = true;
+      throw netErr;
+    }
+    let data = {};
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.indexOf('application/json') !== -1) {
+      try { data = await res.json(); } catch (_) { data = {}; }
+    }
+    if (!res.ok) {
+      const err = new Error(data.message || ('请求失败（HTTP ' + res.status + '）'));
+      err.status = res.status;
+      err.code = data.error || '';
+      err.data = data;
+      if (res.status === 401 && path !== '/api/pair') {
+        onUnauthorized();
+      }
+      throw err;
+    }
+    return data;
+  },
+  state() { return this.request('/api/state'); },
+  pair(code) {
+    return this.request('/api/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code })
+    });
+  },
+  logout() {
+    return this.request('/api/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  task(instruction) {
+    return this.request('/api/task', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instruction: instruction })
+    });
+  },
+  taskStatus(taskId) {
+    return this.request('/api/task/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: taskId })
+    });
+  },
+  stop() {
+    return this.request('/api/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  instruction(text) {
+    return this.request('/api/instruction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text })
+    });
+  },
+  liveStart() {
+    return this.request('/api/live/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  liveStop() {
+    return this.request('/api/live/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  liveText(text, instanceId) {
+    const body = { text: text };
+    if (instanceId) body.instance_id = instanceId;
+    return this.request('/api/live/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  },
+  confirm(text, instanceId) {
+    const body = { text: text };
+    if (instanceId) body.instance_id = instanceId;
+    return this.request('/api/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  },
+  recordingStart() {
+    return this.request('/api/recording/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  recordingStop() {
+    return this.request('/api/recording/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  },
+  recognize(wavBlob) {
+    return this.request('/api/audio/recognize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: wavBlob
+    });
+  },
+  screenFrame() {
+    return this.request('/api/screen/frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  }
+};
+
+(function () {
+  'use strict';
+
+  const pairView = document.getElementById('pair-view');
+  const mainView = document.getElementById('main-view');
+  const pinInput = document.getElementById('pin-input');
+  const pairForm = document.getElementById('pair-form');
+  const pairBtn = document.getElementById('pair-btn');
+  const pairError = document.getElementById('pair-error');
+  const logoutBtn = document.getElementById('logout-btn');
+  const instructionInput = document.getElementById('instruction-input');
+  const sendBtn = document.getElementById('send-btn');
+  const micBtn = document.getElementById('mic-btn');
+  const autoSend = document.getElementById('auto-send');
+  const inputStatus = document.getElementById('input-status');
+  const appendInput = document.getElementById('append-input');
+  const appendBtn = document.getElementById('append-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  const connBanner = document.getElementById('conn-banner');
+  const alertBanner = document.getElementById('alert-banner');
+  const recentList = document.getElementById('recent-list');
+  const taskEmpty = document.getElementById('task-empty');
+  const taskBody = document.getElementById('task-body');
+  const taskBadge = document.getElementById('task-badge');
+  const pendingBanner = document.getElementById('pending-banner');
+  const confirmBanner = document.getElementById('confirm-banner');
+  const confirmAction = document.getElementById('confirm-action');
+  const confirmNote = document.getElementById('confirm-note');
+  const confirmInput = document.getElementById('confirm-input');
+  const confirmSubmitBtn = document.getElementById('confirm-submit-btn');
+  const confirmVoiceBtn = document.getElementById('confirm-voice-btn');
+  const confirmVoiceStatus = document.getElementById('confirm-voice-status');
+  const taskResult = document.getElementById('task-result');
+  const taskControls = document.getElementById('task-controls');
+  const taskElapsed = document.getElementById('task-elapsed');
+  const liveIdle = document.getElementById('live-idle');
+  const livePanel = document.getElementById('live-panel');
+  const livePhoneNote = document.getElementById('live-phone-note');
+  const liveBadge = document.getElementById('live-badge');
+  const liveStartBtn = document.getElementById('live-start-btn');
+  const liveStartStatus = document.getElementById('live-start-status');
+  const liveStatusText = document.getElementById('live-status-text');
+  const livePartial = document.getElementById('live-partial');
+  const liveLines = document.getElementById('live-lines');
+  const liveTextInput = document.getElementById('live-text-input');
+  const liveSendBtn = document.getElementById('live-send-btn');
+  const liveStopBtn = document.getElementById('live-stop-btn');
+  const liveTextStatus = document.getElementById('live-text-status');
+  const recordBtn = document.getElementById('record-btn');
+  const recordInfo = document.getElementById('record-info');
+  const liveMicStatus = document.getElementById('live-mic-status');
+  const liveMicRetryBtn = document.getElementById('live-mic-retry-btn');
+  const screenBtn = document.getElementById('screen-btn');
+  const screenClearBtn = document.getElementById('screen-clear-btn');
+  const screenCaption = document.getElementById('screen-caption');
+  const screenStatus = document.getElementById('screen-status');
+  const screenPreview = document.getElementById('screen-preview');
+  const screenImg = document.getElementById('screen-img');
+  const foregroundBanner = document.getElementById('foreground-banner');
+  const myTaskEmpty = document.getElementById('my-task-empty');
+  const myTaskBody = document.getElementById('my-task-body');
+  const myTaskBadge = document.getElementById('my-task-badge');
+  const myTaskClearBtn = document.getElementById('my-task-clear-btn');
+  const myTaskInstruction = document.getElementById('my-task-instruction');
+  const myTaskId = document.getElementById('my-task-id');
+  const myTaskStatusText = document.getElementById('my-task-status-text');
+  const myTaskStep = document.getElementById('my-task-step');
+  const myTaskLastAction = document.getElementById('my-task-last-action');
+  const myTaskApp = document.getElementById('my-task-app');
+  const myTaskElapsed = document.getElementById('my-task-elapsed');
+  const myTaskPending = document.getElementById('my-task-pending');
+  const myTaskPendingLabel = document.getElementById('my-task-pending-label');
+  const myTaskPendingTitle = document.getElementById('my-task-pending-title');
+  const myTaskPendingNote = document.getElementById('my-task-pending-note');
+  const myTaskResult = document.getElementById('my-task-result');
+  const myTaskStatusLine = document.getElementById('my-task-status-line');
+  const taskTabMine = document.getElementById('task-tab-mine');
+  const taskTabCurrent = document.getElementById('task-tab-current');
+  const paneMine = document.getElementById('pane-mine');
+  const paneCurrent = document.getElementById('pane-current');
+
+  let paired = false;
+  let pollTimer = null;
+  let pollInFlight = false;
+  let pairInFlight = false;
+  let pairLockedUntil = 0;
+  let pairCooldownTimer = null;
+  let sendInFlight = false;
+  let stopInFlight = false;
+  let appendInFlight = false;
+  let logoutInFlight = false;
+
+  let lastTaskKey = '';
+  let lastRecentSignature = '';
+  let taskCurrent = null;
+  let lastActiveTask = false;
+  let elapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+  let lastServerTime = 0;
+
+  // "我的指令状态": tracks the specific task id the user submitted (or clicked in recent),
+  // independent from the shared "当前任务" card. Survives polling errors and stays on terminal.
+  const myTaskCard = document.getElementById('my-task-card');
+  let taskTabChoice = null;
+  let myTask = null;
+  let myTaskGen = 0;
+  let myTaskPollInFlight = false;
+  let myTaskTimer = null;
+  let myTaskElapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let recordChunks = [];
+  let recordStartAt = 0;
+  let recordTimer = null;
+  let recording = false;
+  let recognizing = false;
+  let discardRecording = false;
+  let recordAutoStop = false;
+
+  let confirmRecorder = null;
+  let confirmStream = null;
+  let confirmChunks = [];
+  let confirmRecording = false;
+  let confirmRecStartAt = 0;
+  let confirmRecTimer = null;
+  let confirmProcessing = false;
+  let confirmSendInFlight = false;
+  let confirmVoiceAuthorizing = false;
+  let lastConfirmKey = null;
+  let pendingConfirmInstanceId = null;
+  // H12: live-text confirmation draft binding is frozen on first input and invalidated when the
+  // pending confirmation instance changes or disappears.
+  let liveTextDraftInstanceId = undefined;
+  let liveTextDraftStale = false;
+  // B4: immutable recording session (generation + captured instance id) carried from recording
+  // start through blob -> recognize -> confirm. Old results/finally blocks never touch newer state.
+  let confirmVoiceGeneration = 0;
+  let activeConfirmSession = null;
+  let processingConfirmSession = null;
+
+  let liveStartInFlight = false;
+  let liveStopInFlight = false;
+  let liveSendInFlight = false;
+  let recordBtnInFlight = false;
+  let liveClient = null;
+  let lastLiveLinesSignature = '';
+  let liveRecording = null;
+  let recordAnchor = { baseMs: 0, atMs: 0 };
+
+  let liveAudioGen = 0;
+  let liveWs = null;
+  let liveMediaStream = null;
+  let liveAudioCtx = null;
+  let liveSourceNode = null;
+  let liveProcessorNode = null;
+  let liveMuteGain = null;
+  let liveMicStarting = false;
+  let liveMicError = '';
+  let liveWsPartial = '';
+  let liveAudioAttempted = false;
+  let screenInFlight = false;
+
+  function setPairError(message) {
+    pairError.textContent = message || '';
+  }
+
+  function syncTaskTab() {
+    const active = taskTabChoice || (myTask ? 'mine' : (taskCurrent ? 'current' : 'mine'));
+    const isMine = active !== 'current';
+    paneMine.classList.toggle('hidden', !isMine);
+    paneCurrent.classList.toggle('hidden', isMine);
+    taskTabMine.classList.toggle('active', isMine);
+    taskTabCurrent.classList.toggle('active', !isMine);
+    taskTabMine.setAttribute('aria-selected', isMine ? 'true' : 'false');
+    taskTabCurrent.setAttribute('aria-selected', isMine ? 'false' : 'true');
+  }
+
+  function selectTaskTab(tab, remember) {
+    if (remember !== false) taskTabChoice = tab === 'current' ? 'current' : 'mine';
+    syncTaskTab();
+  }
+
+  function setInputStatus(message, tone) {
+    inputStatus.textContent = message || '';
+    inputStatus.className = 'status-line' + (tone ? ' ' + tone : '');
+  }
+
+  function setScreenStatus(message, tone) {
+    screenStatus.textContent = message || '';
+    screenStatus.className = 'status-line' + (tone ? ' ' + tone : '');
+  }
+
+  function clearScreenPreview(clearStatus) {
+    screenImg.removeAttribute('src');
+    screenPreview.classList.add('hidden');
+    screenClearBtn.classList.add('hidden');
+    screenCaption.textContent = '按需查看一帧';
+    if (clearStatus) setScreenStatus('', '');
+  }
+
+  function formatClock(epochMs) {
+    if (!epochMs) return '';
+    const d = new Date(epochMs);
+    const pad = function (n) { return String(n).padStart(2, '0'); };
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  async function captureScreenFrame() {
+    if (screenInFlight) return;
+    screenInFlight = true;
+    screenBtn.disabled = true;
+    setScreenStatus('正在获取手机当前屏幕…', '');
+    try {
+      const data = await API.screenFrame();
+      if (!data || typeof data.image !== 'string' || !data.image.startsWith('data:image/')) {
+        throw new Error('手机没有返回屏幕画面');
+      }
+      screenImg.src = data.image;
+      screenPreview.classList.remove('hidden');
+      screenClearBtn.classList.remove('hidden');
+      const size = (data.width && data.height) ? ' · ' + data.width + '×' + data.height : '';
+      screenCaption.textContent = '当前帧' + (data.captured_at ? ' · ' + formatClock(data.captured_at) : '') + size;
+      setScreenStatus('已获取当前屏幕画面（不会自动刷新）', 'ok');
+    } catch (err) {
+      if (err.status === 401) return;
+      clearScreenPreview(false);
+      if (err.network) {
+        setScreenStatus('无法连接手机', 'danger');
+      } else if (err.status === 409) {
+        setScreenStatus((err.data && err.data.message) || err.message || '当前页面无法查看屏幕', 'warn');
+      } else {
+        setScreenStatus((err.message || '获取屏幕画面失败'), 'danger');
+      }
+    } finally {
+      screenInFlight = false;
+      screenBtn.disabled = false;
+    }
+  }
+
+  function setStatus(id, ok, text) {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.title = text;
+    el.className = 'status-value ' + (ok ? 'ok' : 'warn');
+  }
+
+  function formatElapsed(ms) {
+    const totalSec = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    if (m > 0) return m + ' 分 ' + String(s).padStart(2, '0') + ' 秒';
+    return s + ' 秒';
+  }
+
+  function relativeTime(epochMs) {
+    if (!epochMs) return '';
+    const diff = Math.max(0, Date.now() - epochMs);
+    const minutes = Math.floor(diff / 60000);
+    if (minutes < 1) return '刚刚';
+    if (minutes < 60) return minutes + ' 分钟前';
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + ' 小时前';
+    return Math.floor(hours / 24) + ' 天前';
+  }
+
+  function statusTone(status) {
+    switch (status) {
+      case 'succeeded':
+      case 'done_unverified':
+        return 'ok';
+      case 'failed':
+        return 'danger';
+      case 'running':
+      case 'queued':
+        return 'running';
+      case 'needs_user':
+        return 'warn';
+      case 'cancelled':
+        return 'neutral';
+      default:
+        return 'neutral';
+    }
+  }
+
+  function taskStatusMeta(task) {
+    const status = task && task.status ? task.status : '';
+    const pendingConfirm = task && task.pending_confirmation;
+    const pending = task && (task.pending_user_action || pendingConfirm);
+    if (pending && status !== 'cancelled' && status !== 'failed' &&
+        status !== 'succeeded' && status !== 'done_unverified') {
+      return { text: pendingConfirm ? '等待手机确认' : '需手机处理', tone: 'warn' };
+    }
+    switch (status) {
+      case 'queued':
+        return { text: '排队中', tone: 'running' };
+      case 'running':
+        return { text: '运行中', tone: 'running' };
+      case 'needs_user':
+        return { text: '需手机处理', tone: 'warn' };
+      case 'succeeded':
+        return { text: '已完成', tone: 'ok' };
+      case 'done_unverified':
+        return { text: '已执行', tone: 'ok' };
+      case 'failed':
+        return { text: '失败', tone: 'danger' };
+      case 'cancelled':
+        return { text: '已取消', tone: 'neutral' };
+      case '':
+        return { text: '未知', tone: 'neutral' };
+      default:
+        return { text: status, tone: 'neutral' };
+    }
+  }
+
+  function isTerminalTask(task) {
+    if (!task) return false;
+    if (task.terminal === true) return true;
+    return ['succeeded', 'done_unverified', 'failed', 'cancelled', 'needs_user'].indexOf(task.status) !== -1;
+  }
+
+  function isActiveTask(task, busy) {
+    if (!task) return !!busy;
+    return !!busy || task.status === 'running' || task.status === 'queued';
+  }
+
+  /* ---------- Polling & state rendering ---------- */
+
+  function startPolling() {
+    stopPolling();
+    pollState();
+    pollTimer = setInterval(function () {
+      if (!document.hidden && paired) pollState();
+    }, 800);
+    if (myTask && !isTerminalTask(myTask.data)) ensureMyTaskTimer();
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    stopMyTaskTimer();
+  }
+
+  async function pollState() {
+    if (!paired || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const data = await API.state();
+      if (!paired) return;
+      connBanner.classList.add('hidden');
+      renderState(data);
+    } catch (err) {
+      if (!paired || err.status === 401) return;
+      connBanner.classList.remove('hidden');
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  function renderState(data) {
+    lastServerTime = typeof data.server_time === 'number' ? data.server_time : Date.now();
+    const deviceEl = document.getElementById('device-name');
+    deviceEl.textContent = data.device || 'Android 手机';
+    deviceEl.title = data.device || 'Android 手机';
+
+    const acc = data.accessibility || {};
+    const model = data.model || {};
+    const speech = data.speech || {};
+    const ocr = data.ocr || {};
+    const busy = !!data.busy;
+
+    setStatus('status-accessibility', !!acc.ready,
+      acc.ready ? '✓ ' + (acc.message || '无障碍已开启') : '⚠ ' + (acc.message || '无障碍未就绪'));
+    setStatus('status-model', !!model.configured,
+      model.configured ? '✓ 已配置 · ' + (model.name || '') : '⚠ 未配置模型');
+    setStatus('status-speech', !!speech.ready,
+      speech.ready ? '✓ 离线语音已就绪' : '⚠ 未安装（网页听写与实时语音不可用）');
+    setStatus('status-ocr', !!ocr.ready,
+      ocr.ready ? '✓ OCR 已就绪' : '⚠ 未安装');
+    const fg = data.foreground || null;
+    if (fg && fg.is_self === true) {
+      setStatus('status-foreground', false, '⚠ DroidCue 自身界面');
+      foregroundBanner.textContent = '手机当前停留在 DroidCue 界面，任务会被自身界面保护拦截；请先在手机上回到桌面/目标应用，或改用『打开 XX』类指令';
+      foregroundBanner.classList.remove('hidden');
+    } else {
+      setStatus('status-foreground', true, fg ? (fg.label || fg['package'] || '未知应用') : '—');
+      foregroundBanner.classList.add('hidden');
+      foregroundBanner.textContent = '';
+    }
+    setStatus('status-busy', !busy, busy ? '● 正在执行任务' : '空闲');
+
+    const alerts = [];
+    if (!acc.ready) alerts.push(acc.message || '无障碍未就绪，请在手机设置中开启 DroidCue 屏幕操作服务');
+    if (!model.configured) alerts.push('AI 模型未配置，请在手机「设置 → 模型」填写 API Key 并保存');
+    if (alerts.length > 0) {
+      alertBanner.textContent = alerts.join('  ');
+      alertBanner.classList.remove('hidden');
+    } else {
+      alertBanner.classList.add('hidden');
+      alertBanner.textContent = '';
+    }
+
+    const task = data.task || null;
+    taskCurrent = task;
+    lastActiveTask = isActiveTask(task, busy);
+    const confirmKey = task && task.pending_confirmation
+      ? [task.pending_confirmation.instance_id, task.pending_confirmation.title,
+          task.pending_confirmation.action,
+          task.pending_confirmation.target_app, task.pending_confirmation.risk_label,
+          task.pending_confirmation.risk_note, task.pending_confirmation.timeout_ms]
+      : null;
+    const taskKey = task
+      ? JSON.stringify([task.task_id, task.status, task.instruction, task.terminal, task.progress,
+          task.result, task.pending_user_action, confirmKey])
+      : '';
+    if (taskKey !== lastTaskKey) {
+      lastTaskKey = taskKey;
+      renderTaskStatic(task, data);
+    }
+    renderPendingConfirmation(task);
+    applyElapsed(task, data);
+    if (myTask && !myTask.data) {
+      const fallback = stateFallbackTask(myTask.taskId, myTask.instruction);
+      if (fallback) {
+        applyMyTaskData(fallback, lastServerTime);
+        renderMyTask();
+      }
+    }
+    renderRecent(data.recent || []);
+    renderLive(data);
+    refreshControlStates();
+  }
+
+  function renderTaskStatic(task, data) {
+    syncTaskTab();
+    if (!task) {
+      taskBody.classList.add('hidden');
+      taskBadge.classList.add('hidden');
+      taskControls.classList.add('hidden');
+      taskEmpty.classList.remove('hidden');
+      return;
+    }
+    taskEmpty.classList.add('hidden');
+    taskBody.classList.remove('hidden');
+
+    const pending = task.pending_user_action;
+    const pendingConfirm = task.pending_confirmation;
+    let badgeText = '';
+    let badgeTone = 'neutral';
+    if (pendingConfirm) {
+      badgeText = '等待手机确认';
+      badgeTone = 'warn';
+    } else if (pending) {
+      badgeText = '需手机处理';
+      badgeTone = 'warn';
+    } else {
+      switch (task.status) {
+        case 'running':
+          badgeText = '运行中'; badgeTone = 'running'; break;
+        case 'queued':
+          badgeText = '排队中'; badgeTone = 'running'; break;
+        case 'needs_user':
+          badgeText = '需手机处理'; badgeTone = 'warn'; break;
+        case 'succeeded':
+          badgeText = '已完成'; badgeTone = 'ok'; break;
+        case 'done_unverified':
+          badgeText = '已执行'; badgeTone = 'ok'; break;
+        case 'failed':
+          badgeText = '失败'; badgeTone = 'danger'; break;
+        case 'cancelled':
+          badgeText = '已取消'; badgeTone = 'neutral'; break;
+        default:
+          badgeText = task.status || '未知'; badgeTone = 'neutral';
+      }
+    }
+    taskBadge.textContent = badgeText;
+    taskBadge.className = 'badge ' + badgeTone;
+
+    document.getElementById('task-instruction').textContent = task.instruction || '';
+
+    const progress = task.progress || {};
+    const step = typeof progress.step === 'number' ? progress.step : 0;
+    document.getElementById('task-step').textContent = '第 ' + step + ' 步';
+    document.getElementById('task-last-action').textContent = progress.last_action || '—';
+    document.getElementById('task-app').textContent = progress.app || '—';
+
+    if (pending && (pending.message || pending.type)) {
+      document.getElementById('pending-message').textContent = pending.message || '请在手机上处理';
+      pendingBanner.classList.remove('hidden');
+    } else {
+      pendingBanner.classList.add('hidden');
+      document.getElementById('pending-message').textContent = '';
+    }
+
+    const result = task.result;
+    if (result && (result.summary || result.error_code || result.cancel_reason)) {
+      let summary = result.summary || '';
+      if (!summary && result.cancel_reason) summary = '已终止：' + result.cancel_reason;
+      taskResult.textContent = '';
+      const summaryEl = document.createElement('div');
+      summaryEl.className = 'result-summary';
+      summaryEl.textContent = summary || '任务已结束';
+      taskResult.appendChild(summaryEl);
+      const stats = [];
+      if (typeof result.steps === 'number') stats.push(result.steps + ' 步');
+      if (typeof result.elapsed_ms === 'number') stats.push(formatElapsed(result.elapsed_ms));
+      if (result.error_code) stats.push('错误码：' + result.error_code);
+      if (stats.length > 0) {
+        const statsEl = document.createElement('div');
+        statsEl.className = 'result-stats';
+        statsEl.textContent = stats.join(' · ');
+        taskResult.appendChild(statsEl);
+      }
+      taskResult.className = 'result' + (task.status === 'failed' ? ' danger' : '');
+      taskResult.classList.remove('hidden');
+    } else {
+      taskResult.className = 'result hidden';
+      taskResult.textContent = '';
+    }
+
+    const active = isActiveTask(task, !!data.busy);
+    taskControls.classList.toggle('hidden', !active);
+  }
+
+  function setConfirmStatus(message) {
+    confirmVoiceStatus.textContent = message || '';
+  }
+
+  function updateConfirmControls() {
+    if (!confirmSubmitBtn || !confirmVoiceBtn) return;
+    confirmSubmitBtn.disabled = confirmSendInFlight;
+    const hidden = confirmBanner.classList.contains('hidden');
+    if (confirmProcessing) {
+      confirmVoiceBtn.textContent = '正在识别…';
+      confirmVoiceBtn.disabled = true;
+    } else if (confirmVoiceAuthorizing) {
+      confirmVoiceBtn.textContent = '正在打开麦克风…';
+      confirmVoiceBtn.disabled = true;
+    } else if (confirmRecording) {
+      const sec = Math.max(0, Math.floor((Date.now() - confirmRecStartAt) / 1000));
+      confirmVoiceBtn.textContent = '⏹ 结束语音确认（' + sec + 's）';
+      confirmVoiceBtn.disabled = false;
+    } else {
+      confirmVoiceBtn.textContent = '🎤 语音确认';
+      confirmVoiceBtn.disabled = hidden;
+    }
+  }
+
+  function cleanupConfirmVoice() {
+    confirmRecording = false;
+    if (confirmRecTimer) {
+      clearInterval(confirmRecTimer);
+      confirmRecTimer = null;
+    }
+    if (confirmStream) {
+      try { confirmStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      confirmStream = null;
+    }
+    if (confirmRecorder) confirmRecorder = null;
+    confirmChunks = [];
+    updateConfirmControls();
+  }
+
+  function isConfirmSessionCurrent(session) {
+    return !!session && activeConfirmSession === session &&
+      session.generation === confirmVoiceGeneration &&
+      pendingConfirmInstanceId === session.instanceId;
+  }
+
+  function invalidateConfirmSession() {
+    confirmVoiceGeneration++;
+    activeConfirmSession = null;
+    if (processingConfirmSession) {
+      processingConfirmSession = null;
+      confirmProcessing = false;
+    }
+    updateConfirmControls();
+  }
+
+  /** Discards any active recording/processing session so late results/finally can never touch new state. */
+  function resetConfirmVoiceSession() {
+    stopConfirmVoice(true);
+    confirmProcessing = false;
+    processingConfirmSession = null;
+    updateConfirmControls();
+  }
+
+  function stopConfirmVoice(discard) {
+    const session = activeConfirmSession;
+    if (discard) {
+      if (session) session.discard = true;
+      invalidateConfirmSession();
+    }
+    const rec = confirmRecorder;
+    if (!confirmRecording || !rec) {
+      cleanupConfirmVoice();
+      return;
+    }
+    confirmRecording = false;
+    if (confirmRecTimer) {
+      clearInterval(confirmRecTimer);
+      confirmRecTimer = null;
+    }
+    if (confirmStream) {
+      try { confirmStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      confirmStream = null;
+    }
+    if (rec.state === 'inactive') {
+      cleanupConfirmVoice();
+      return;
+    }
+    try { rec.stop(); } catch (_) { cleanupConfirmVoice(); }
+    updateConfirmControls();
+  }
+
+  async function processConfirmVoice(blob, session) {
+    if (!isConfirmSessionCurrent(session)) return;
+    processingConfirmSession = session;
+    confirmProcessing = true;
+    updateConfirmControls();
+    setConfirmStatus('正在识别语音…');
+    try {
+      const wavBlob = await encodeWavFromBlob(blob);
+      if (!isConfirmSessionCurrent(session)) return;
+      if (!wavBlob) {
+        setConfirmStatus('录音太短，请再说一次「允许」或「拒绝」');
+        return;
+      }
+      const rec = await API.recognize(wavBlob);
+      if (!isConfirmSessionCurrent(session)) return;
+      const text = typeof rec.text === 'string' ? rec.text.trim() : '';
+      if (!text) {
+        setConfirmStatus('没有听清，请再说一次「允许」或「拒绝」');
+        return;
+      }
+      if (!isConfirmSessionCurrent(session)) return;
+      setConfirmStatus('识别：「' + text + '」，正在确认…');
+      // B4: the immutable instance captured when THIS recording started is sent with the result.
+      const data = await API.confirm(text, session.instanceId);
+      if (!isConfirmSessionCurrent(session)) return;
+      const message = data.message || ('已确认：' + text);
+      setConfirmStatus(message);
+      setInputStatus(message, 'ok');
+      await pollState();
+    } catch (err) {
+      if (!isConfirmSessionCurrent(session)) return;
+      if (err.status === 401) return;
+      if (err.network) {
+        setConfirmStatus('无法连接手机');
+      } else if (err.status === 409 && err.code === 'speech_not_ready') {
+        setConfirmStatus((err.data && err.data.message) || '离线语音模型未安装，请先在手机设置下载（约 104 MB）');
+      } else {
+        setConfirmStatus((err.data && err.data.message) || err.message || '语音确认失败');
+      }
+    } finally {
+      // An old request must never clear the processing flag of a newer recording/session.
+      if (processingConfirmSession === session) {
+        processingConfirmSession = null;
+        confirmProcessing = false;
+        updateConfirmControls();
+      }
+    }
+  }
+
+  async function toggleConfirmVoice() {
+    if (confirmProcessing || confirmVoiceAuthorizing) return;
+    if (confirmRecording) {
+      stopConfirmVoice(false);
+      return;
+    }
+    if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+      setConfirmStatus('实时语音聆听中：直接说「允许」或「拒绝」即可');
+      return;
+    }
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setConfirmStatus('当前环境无法使用麦克风，请使用 HTTPS 地址打开本页面或直接输入');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setConfirmStatus('当前浏览器不支持录音，请直接输入「允许」或「拒绝」');
+      return;
+    }
+    if (recording) stopRecording(true);
+    // H11: freeze the confirmation instance, generation and authorization state BEFORE awaiting
+    // the browser microphone permission prompt; reject concurrent authorization attempts.
+    if (!pendingConfirmInstanceId || confirmBanner.classList.contains('hidden')) {
+      setConfirmStatus('确认已变化，请刷新后重试');
+      return;
+    }
+    const authGeneration = ++confirmVoiceGeneration;
+    const authInstanceId = pendingConfirmInstanceId;
+    const authBanner = confirmBanner;
+    confirmVoiceAuthorizing = true;
+    updateConfirmControls();
+    setConfirmStatus('正在打开麦克风…');
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    } catch (err) {
+      confirmVoiceAuthorizing = false;
+      updateConfirmControls();
+      if (authGeneration === confirmVoiceGeneration) {
+        const name = err && err.name;
+        if (name === 'NotAllowedError' || name === 'SecurityError') setConfirmStatus('麦克风权限被拒绝：请在浏览器地址栏允许本页面使用麦克风');
+        else setConfirmStatus('无法打开麦克风：' + ((err && err.message) || '请检查设备'));
+      }
+      return;
+    }
+    confirmVoiceAuthorizing = false;
+    updateConfirmControls();
+    // H11: after the await every frozen condition must still hold; otherwise stop all tracks and
+    // never start recording for a stale/replaced/disappeared confirmation.
+    if (authGeneration !== confirmVoiceGeneration ||
+        pendingConfirmInstanceId !== authInstanceId ||
+        authBanner !== confirmBanner ||
+        confirmBanner.classList.contains('hidden')) {
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      setConfirmStatus('确认已变化，请刷新后重试');
+      return;
+    }
+    confirmStream = stream;
+    const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    let options = {};
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidates[i])) {
+          options = { mimeType: candidates[i] };
+          break;
+        }
+      } catch (_) {}
+    }
+    let rec;
+    try {
+      rec = new MediaRecorder(stream, options);
+    } catch (err) {
+      try { rec = new MediaRecorder(stream); options = {}; } catch (err2) {
+        cleanupConfirmVoice();
+        setConfirmStatus('初始化录音失败：' + ((err2 && err2.message) || '浏览器不支持'));
+        return;
+      }
+    }
+    // Immutable generation + instance id frozen BEFORE the permission await; both travel with the
+    // blob through recognize -> confirm and are never re-read from shared mutable state later.
+    const session = {
+      generation: authGeneration,
+      instanceId: authInstanceId,
+      chunks: [],
+      discard: false
+    };
+    activeConfirmSession = session;
+    confirmRecorder = rec;
+    confirmChunks = session.chunks;
+    rec.ondataavailable = function (e) { if (e.data && e.data.size > 0) session.chunks.push(e.data); };
+    rec.onerror = function (e) {
+      if (confirmRecorder === rec) cleanupConfirmVoice();
+      if (activeConfirmSession === session) invalidateConfirmSession();
+      setConfirmStatus('录音失败：' + ((e && e.error && e.error.message) || '请重试'));
+    };
+    rec.onstop = function () {
+      const chunks = session.chunks.slice();
+      const mime = rec.mimeType || options.mimeType || 'audio/webm';
+      const wasDiscarded = session.discard;
+      if (confirmRecorder === rec) cleanupConfirmVoice();
+      if (wasDiscarded || !isConfirmSessionCurrent(session)) {
+        if (wasDiscarded && activeConfirmSession === session) setConfirmStatus('');
+        return;
+      }
+      if (chunks.length === 0) {
+        setConfirmStatus('没有录到音频，请重试');
+        return;
+      }
+      processConfirmVoice(new Blob(chunks, { type: mime }), session);
+    };
+    try {
+      rec.start();
+    } catch (err) {
+      if (activeConfirmSession === session) invalidateConfirmSession();
+      if (confirmRecorder === rec) cleanupConfirmVoice();
+      setConfirmStatus('开始录音失败：' + ((err && err.message) || '未知错误'));
+      return;
+    }
+    confirmRecording = true;
+    confirmRecStartAt = Date.now();
+    setConfirmStatus('录音中…说完「允许」或「拒绝」后再点一下结束');
+    updateConfirmControls();
+    confirmRecTimer = setInterval(function () {
+      if (!confirmRecording) return;
+      updateConfirmControls();
+      if (Date.now() - confirmRecStartAt >= 15000) stopConfirmVoice(false);
+    }, 250);
+  }
+
+  async function submitConfirmText() {
+    if (confirmSendInFlight) return;
+    const text = confirmInput.value.trim();
+    if (!text) {
+      setConfirmStatus('请输入「允许」或「拒绝」');
+      confirmInput.focus();
+      return;
+    }
+    confirmSendInFlight = true;
+    updateConfirmControls();
+    try {
+      const data = await API.confirm(text, pendingConfirmInstanceId);
+      confirmInput.value = '';
+      const message = data.message || '已确认';
+      setConfirmStatus(message);
+      setInputStatus(message, 'ok');
+      await pollState();
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.network) {
+        setConfirmStatus('无法连接手机');
+      } else {
+        setConfirmStatus((err.data && err.data.message) || err.message || '确认失败');
+      }
+    } finally {
+      confirmSendInFlight = false;
+      updateConfirmControls();
+      if (!confirmBanner.classList.contains('hidden')) {
+        confirmInput.focus();
+        try { confirmInput.setSelectionRange(confirmInput.value.length, confirmInput.value.length); } catch (_) {}
+      }
+    }
+  }
+
+  function resetConfirmUi() {
+    resetConfirmVoiceSession();
+    confirmSendInFlight = false;
+    lastConfirmKey = null;
+    pendingConfirmInstanceId = null;
+    confirmInput.value = '';
+    setConfirmStatus('');
+    confirmBanner.classList.add('hidden');
+    confirmAction.textContent = '';
+    confirmNote.textContent = '';
+    updateConfirmControls();
+  }
+
+  function renderPendingConfirmation(task) {
+    const confirm = task && task.pending_confirmation ? task.pending_confirmation : null;
+    const previousConfirmInstanceId = pendingConfirmInstanceId;
+    pendingConfirmInstanceId = confirm && typeof confirm.instance_id === 'string' ? confirm.instance_id : null;
+    // H12: if the pending instance changes while a live-text draft is bound to it, invalidate it.
+    if (liveTextDraftInstanceId !== undefined &&
+        liveTextDraftInstanceId !== (pendingConfirmInstanceId || null) &&
+        previousConfirmInstanceId !== pendingConfirmInstanceId) {
+      if (liveTextInput.value.trim() !== '') liveTextDraftStale = true;
+      else { liveTextDraftInstanceId = undefined; liveTextDraftStale = false; }
+    }
+    if (!confirm) {
+      if (lastConfirmKey !== null) {
+        lastConfirmKey = null;
+        resetConfirmVoiceSession();
+        setConfirmStatus('');
+      }
+      confirmBanner.classList.add('hidden');
+      confirmAction.textContent = '';
+      confirmNote.textContent = '';
+      updateConfirmControls();
+      return;
+    }
+    const key = [confirm.instance_id || '', confirm.title, confirm.action, confirm.target_app, confirm.risk_label].join('|');
+    if (key !== lastConfirmKey) {
+      lastConfirmKey = key;
+      // Instance changed: discard old recording/recognized results; late finally is isolated by
+      // processingConfirmSession identity and cannot touch the new banner state.
+      resetConfirmVoiceSession();
+      confirmInput.value = '';
+      setConfirmStatus('');
+    }
+    const remainingMs = typeof confirm.remaining_ms === 'number' ? confirm.remaining_ms : 0;
+    const remainingSec = Math.max(1, Math.ceil(remainingMs / 1000));
+    confirmAction.textContent = (confirm.title ? confirm.title + ' · ' : '') + (confirm.action || '待确认操作');
+    const liveHint = (liveWs && liveWs.readyState === WebSocket.OPEN) ? '；实时语音聆听中直接说即可' : '';
+    confirmNote.textContent = '（可在手机悬浮窗点击/语音确认，也可在本页输入或点「语音确认」回答「允许」或「拒绝」' + liveHint + '；超时 ' + remainingSec + ' 秒后自动拒绝）';
+    confirmBanner.classList.remove('hidden');
+    updateConfirmControls();
+  }
+
+  function applyElapsed(task, data) {
+    if (!task) {
+      elapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+      taskElapsed.textContent = '';
+      return;
+    }
+    const active = isActiveTask(task, !!data.busy);
+    const hasResultElapsed = task.result && typeof task.result.elapsed_ms === 'number';
+    if (hasResultElapsed) {
+      elapsedState = { taskId: task.task_id, baseMs: Math.max(0, task.result.elapsed_ms), atMs: Date.now(), running: false };
+    } else if (active) {
+      const serverElapsed = Math.max(0, (data.server_time || Date.now()) - (task.created_at || 0));
+      elapsedState = { taskId: task.task_id, baseMs: serverElapsed, atMs: Date.now(), running: true };
+    } else if (elapsedState.taskId !== task.task_id || elapsedState.running) {
+      const serverElapsed = Math.max(0, (data.server_time || Date.now()) - (task.created_at || 0));
+      elapsedState = { taskId: task.task_id, baseMs: serverElapsed, atMs: Date.now(), running: false };
+    }
+    updateElapsedText();
+  }
+
+  function updateElapsedText() {
+    if (!taskCurrent) {
+      taskElapsed.textContent = '';
+      return;
+    }
+    let ms = elapsedState.baseMs;
+    if (elapsedState.running) ms += Date.now() - elapsedState.atMs;
+    taskElapsed.textContent = formatElapsed(ms);
+  }
+
+  setInterval(function () {
+    if (!paired) return;
+    if (taskCurrent && elapsedState.running) updateElapsedText();
+    if (myTask && myTaskElapsedState.running) updateMyTaskElapsedText();
+    if (liveRecording && liveRecording.active) refreshRecordTimer();
+  }, 1000);
+
+  /* ---------- My instruction status ---------- */
+
+  function stateFallbackTask(taskId, instruction) {
+    if (!taskCurrent) return null;
+    if (taskId && taskCurrent.task_id && taskCurrent.task_id === taskId) return taskCurrent;
+    if (!taskId && instruction && taskCurrent.instruction === instruction) return taskCurrent;
+    if (!instruction && !taskId) return taskCurrent;
+    return null;
+  }
+
+  function ensureMyTaskTimer() {
+    if (myTaskTimer) return;
+    myTaskTimer = setInterval(function () {
+      if (!paired || document.hidden) return;
+      if (!myTask || isTerminalTask(myTask.data)) {
+        stopMyTaskTimer();
+        return;
+      }
+      pollMyTask(false);
+    }, 1000);
+  }
+
+  function stopMyTaskTimer() {
+    if (myTaskTimer) {
+      clearInterval(myTaskTimer);
+      myTaskTimer = null;
+    }
+  }
+
+  function setMyTask(taskId, instruction, initialData) {
+    myTaskGen++;
+    taskTabChoice = 'mine';
+    myTask = {
+      taskId: taskId || '',
+      instruction: instruction || '',
+      data: initialData || null,
+      pollError: ''
+    };
+    myTaskPollInFlight = false;
+    myTaskElapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+    if (myTask.data) applyMyTaskData(myTask.data, lastServerTime);
+    renderMyTask();
+    if (myTask && !isTerminalTask(myTask.data)) ensureMyTaskTimer();
+    pollMyTask(true);
+  }
+
+  function clearMyTask() {
+    myTaskGen++;
+    taskTabChoice = null;
+    myTask = null;
+    myTaskPollInFlight = false;
+    stopMyTaskTimer();
+    myTaskElapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+    renderMyTask();
+  }
+
+  function applyMyTaskData(task, serverTime) {
+    if (!myTask || !task) return;
+    myTask.data = task;
+    if (task.instruction) myTask.instruction = task.instruction;
+    if (task.task_id && !myTask.taskId) myTask.taskId = task.task_id;
+    const key = task.task_id || myTask.taskId;
+    const result = task.result || null;
+    if (result && typeof result.elapsed_ms === 'number') {
+      myTaskElapsedState = {
+        taskId: key,
+        baseMs: Math.max(0, result.elapsed_ms),
+        atMs: Date.now(),
+        running: false
+      };
+    } else if (!isTerminalTask(task)) {
+      const now = typeof serverTime === 'number' && serverTime > 0 ? serverTime : Date.now();
+      const created = typeof task.created_at === 'number' && task.created_at > 0 ? task.created_at : 0;
+      const base = created ? Math.max(0, now - created) : 0;
+      myTaskElapsedState = { taskId: key, baseMs: base, atMs: Date.now(), running: true };
+    } else if (myTaskElapsedState.taskId === key) {
+      myTaskElapsedState = {
+        taskId: key,
+        baseMs: myTaskElapsedState.baseMs + (myTaskElapsedState.running ? Date.now() - myTaskElapsedState.atMs : 0),
+        atMs: Date.now(),
+        running: false
+      };
+    } else {
+      myTaskElapsedState = { taskId: key, baseMs: 0, atMs: Date.now(), running: false };
+    }
+  }
+
+  async function pollMyTask(initial) {
+    if (!paired || !myTask || !myTask.taskId || myTaskPollInFlight) return;
+    const gen = myTaskGen;
+    const taskId = myTask.taskId;
+    const instruction = myTask.instruction;
+    myTaskPollInFlight = true;
+    try {
+      const res = await API.taskStatus(taskId);
+      if (gen !== myTaskGen || !myTask) return;
+      if (res && res.task) {
+        applyMyTaskData(res.task, res.server_time);
+        myTask.pollError = '';
+        renderMyTask();
+      } else if (initial) {
+        const fallback = stateFallbackTask(taskId, instruction);
+        if (fallback) {
+          applyMyTaskData(fallback, lastServerTime);
+          renderMyTask();
+        }
+      }
+    } catch (err) {
+      if (gen !== myTaskGen || !myTask) return;
+      if (err.status === 401) return;
+      if (err.network) {
+        myTask.pollError = '轮询失败：无法连接手机（已保留上次状态）';
+      } else if (err.status === 404) {
+        myTask.pollError = '未找到该任务（task_not_found）';
+      } else {
+        myTask.pollError = '查询状态失败：' + (err.message || ('HTTP ' + err.status));
+      }
+      if (initial && !myTask.data) {
+        const fallback = stateFallbackTask(taskId, instruction);
+        if (fallback) applyMyTaskData(fallback, lastServerTime);
+      }
+      renderMyTask();
+    } finally {
+      if (gen === myTaskGen) myTaskPollInFlight = false;
+      if (myTask && isTerminalTask(myTask.data)) stopMyTaskTimer();
+    }
+  }
+
+  function updateMyTaskElapsedText() {
+    if (!myTask || !myTask.data) {
+      myTaskElapsed.textContent = '';
+      return;
+    }
+    const key = myTask.taskId || myTask.data.task_id || '';
+    if (!myTaskElapsedState.running && myTaskElapsedState.taskId !== key) {
+      const result = myTask.data.result || null;
+      if (result && typeof result.elapsed_ms === 'number') {
+        myTaskElapsedState = {
+          taskId: key,
+          baseMs: Math.max(0, result.elapsed_ms),
+          atMs: Date.now(),
+          running: false
+        };
+      }
+    }
+    let ms = myTaskElapsedState.baseMs || 0;
+    if (myTaskElapsedState.running) ms += Date.now() - myTaskElapsedState.atMs;
+    myTaskElapsed.textContent = formatElapsed(ms);
+  }
+
+  function renderMyTask() {
+    syncTaskTab();
+    if (!myTask) {
+      myTaskBody.classList.add('hidden');
+      myTaskEmpty.classList.remove('hidden');
+      myTaskBadge.classList.add('hidden');
+      myTaskBadge.textContent = '';
+      myTaskClearBtn.classList.add('hidden');
+      return;
+    }
+    myTaskEmpty.classList.add('hidden');
+    myTaskBody.classList.remove('hidden');
+    myTaskClearBtn.classList.remove('hidden');
+    const task = myTask.data;
+    const meta = task ? taskStatusMeta(task) : { text: '查询中…', tone: 'neutral' };
+    myTaskBadge.textContent = meta.text;
+    myTaskBadge.className = 'badge ' + meta.tone;
+    myTaskInstruction.textContent = (task && task.instruction) || myTask.instruction || '';
+    myTaskId.textContent = '任务 ID：' + (myTask.taskId || (task && task.task_id) || '—');
+
+    if (!task) {
+      myTaskStatusText.textContent = meta.text;
+      myTaskStep.textContent = '—';
+      myTaskLastAction.textContent = '—';
+      myTaskApp.textContent = '—';
+      myTaskElapsed.textContent = '';
+      myTaskPending.classList.add('hidden');
+      myTaskPendingTitle.textContent = '';
+      myTaskPendingNote.textContent = '';
+      myTaskResult.className = 'result hidden';
+      myTaskResult.textContent = '';
+      myTaskStatusLine.textContent = myTask.pollError || '正在查询任务状态…';
+      myTaskStatusLine.className = 'status-line' + (myTask.pollError ? ' danger' : '');
+      return;
+    }
+
+    myTaskStatusText.textContent = meta.text;
+    const progress = task.progress || {};
+    const step = typeof progress.step === 'number' ? progress.step : 0;
+    const maxSteps = typeof progress.max_steps === 'number' && progress.max_steps > 0 ? progress.max_steps : 30;
+    myTaskStep.textContent = '第 ' + step + ' 步 / 上限 ' + maxSteps + ' 步';
+    myTaskLastAction.textContent = progress.last_action || '—';
+    myTaskApp.textContent = progress.app || '—';
+    updateMyTaskElapsedText();
+
+    const pendingAction = task.pending_user_action;
+    const pendingConfirm = task.pending_confirmation;
+    if (pendingConfirm || pendingAction) {
+      let title = '';
+      let note = '';
+      if (pendingConfirm) {
+        title = (pendingConfirm.title ? pendingConfirm.title + ' · ' : '') +
+          (pendingConfirm.action || '待确认操作');
+        const bits = [];
+        if (pendingConfirm.target_app) bits.push('目标 App：' + pendingConfirm.target_app);
+        if (pendingConfirm.risk_label) bits.push('风险：' + pendingConfirm.risk_label);
+        if (pendingConfirm.risk_note) bits.push(pendingConfirm.risk_note);
+        if (typeof pendingConfirm.remaining_ms === 'number') {
+          bits.push('剩余约 ' + Math.max(1, Math.ceil(pendingConfirm.remaining_ms / 1000)) + ' 秒');
+        }
+        note = bits.join(' · ');
+      } else {
+        title = pendingAction.type || '需要处理';
+        note = pendingAction.message || '请在手机上处理';
+      }
+      myTaskPendingLabel.textContent = pendingConfirm ? '等待手机确认：' : '手机需要处理：';
+      myTaskPendingTitle.textContent = title;
+      myTaskPendingNote.textContent = note;
+      myTaskPending.classList.remove('hidden');
+    } else {
+      myTaskPending.classList.add('hidden');
+      myTaskPendingTitle.textContent = '';
+      myTaskPendingNote.textContent = '';
+    }
+
+    const result = task.result || null;
+    const hasResult = !!(result && (result.summary || result.error_code || result.cancel_reason)) ||
+      !!(task.error || task.error_code || task.cancel_reason);
+    if (hasResult) {
+      myTaskResult.textContent = '';
+      const summaryText = (result && result.summary) || task.summary || task.error || '';
+      let summary = summaryText;
+      if (!summary && result && result.cancel_reason) summary = '已终止：' + result.cancel_reason;
+      if (!summary && task.cancel_reason) summary = '已终止：' + task.cancel_reason;
+      const summaryEl = document.createElement('div');
+      summaryEl.className = 'result-summary';
+      summaryEl.textContent = summary || '任务已结束';
+      myTaskResult.appendChild(summaryEl);
+      const stats = [];
+      if (result && typeof result.steps === 'number') stats.push(result.steps + ' 步');
+      if (result && typeof result.elapsed_ms === 'number') stats.push(formatElapsed(result.elapsed_ms));
+      const errorCode = (result && result.error_code) || task.error_code || '';
+      const cancelReason = (result && result.cancel_reason) || task.cancel_reason || '';
+      if (errorCode) stats.push('错误码：' + errorCode);
+      if (cancelReason) stats.push('取消原因：' + cancelReason);
+      if (stats.length > 0) {
+        const statsEl = document.createElement('div');
+        statsEl.className = 'result-stats';
+        statsEl.textContent = stats.join(' · ');
+        myTaskResult.appendChild(statsEl);
+      }
+      myTaskResult.className = 'result' +
+        ((task.status === 'failed' ||
+          (errorCode && task.status !== 'done_unverified' && task.status !== 'succeeded')) ? ' danger' : '');
+      myTaskResult.classList.remove('hidden');
+    } else {
+      myTaskResult.className = 'result hidden';
+      myTaskResult.textContent = '';
+    }
+
+    if (myTask.pollError) {
+      myTaskStatusLine.textContent = myTask.pollError;
+      myTaskStatusLine.className = 'status-line danger';
+    } else if (isTerminalTask(task)) {
+      myTaskStatusLine.textContent = '任务已结束，结果保留至下一次提交或点击「清除」。';
+      myTaskStatusLine.className = 'status-line';
+    } else {
+      myTaskStatusLine.textContent = '约每 1 秒自动刷新这条指令的状态';
+      myTaskStatusLine.className = 'status-line';
+    }
+  }
+
+  async function openRecentTask(item) {
+    if (!item || !item.task_id) return;
+    const fallback = {
+      task_id: item.task_id,
+      status: item.status,
+      instruction: item.title || '',
+      terminal: isTerminalTask({ status: item.status }),
+      progress: { step: 0, max_steps: 30, last_action: '', app: '' },
+      result: (item.error || item.error_code || item.cancel_reason) ? {
+        summary: item.error || '',
+        steps: 0,
+        elapsed_ms: item.elapsed_ms || 0,
+        error_code: item.error_code || null,
+        cancel_reason: item.cancel_reason || null
+      } : null,
+      created_at: item.created_at || 0
+    };
+    setMyTask(item.task_id, item.title || '', fallback);
+    if (myTaskCard && myTaskCard.scrollIntoView) {
+      myTaskCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  function renderRecent(items) {
+    const signature = JSON.stringify(items || []) + '|' + Math.floor(Date.now() / 60000);
+    if (signature === lastRecentSignature) return;
+    lastRecentSignature = signature;
+    recentList.textContent = '';
+    if (!items || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = '暂无历史任务';
+      recentList.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item) {
+      const row = document.createElement('div');
+      row.className = 'recent-row';
+
+      const dot = document.createElement('span');
+      dot.className = 'recent-dot ' + statusTone(item.status);
+      dot.setAttribute('aria-hidden', 'true');
+
+      const main = document.createElement('div');
+      main.className = 'recent-main';
+
+      const head = document.createElement('div');
+      head.className = 'recent-head';
+      const statusMeta = taskStatusMeta({ status: item.status });
+      const statusEl = document.createElement('span');
+      statusEl.className = 'recent-status ' + statusMeta.tone;
+      statusEl.textContent = statusMeta.text;
+      head.appendChild(statusEl);
+      const title = document.createElement('div');
+      title.className = 'recent-title';
+      title.textContent = item.title || '(无标题)';
+      title.title = item.title || '';
+      head.appendChild(title);
+      main.appendChild(head);
+
+      const meta = document.createElement('div');
+      meta.className = 'recent-meta';
+      meta.textContent = [
+        item.source || '',
+        relativeTime(item.created_at),
+        formatElapsed(item.elapsed_ms || 0)
+      ].filter(function (part) { return part; }).join(' · ');
+      main.appendChild(meta);
+
+      const errBits = [];
+      if (item.error) errBits.push(item.error);
+      if (item.error_code) errBits.push('错误码：' + item.error_code);
+      if (item.cancel_reason) errBits.push('取消原因：' + item.cancel_reason);
+      if (errBits.length > 0) {
+        const errEl = document.createElement('div');
+        errEl.className = 'recent-error';
+        errEl.textContent = errBits.join(' · ');
+        main.appendChild(errEl);
+      }
+
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label', '查看任务详情：' + (item.title || item.task_id || ''));
+      row.addEventListener('click', function () { openRecentTask(item); });
+      row.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openRecentTask(item);
+        }
+      });
+
+      row.appendChild(dot);
+      row.appendChild(main);
+      recentList.appendChild(row);
+    });
+  }
+
+  /* ---------- Live instruction & segment recording ---------- */
+
+  function formatMmSs(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  function setLiveStatus(message, tone) {
+    liveTextStatus.textContent = message || '';
+    liveTextStatus.className = 'status-line' + (tone ? ' ' + tone : '');
+  }
+
+  function setLiveStartStatus(message, tone) {
+    liveStartStatus.textContent = message || '';
+    liveStartStatus.className = 'status-line' + (tone ? ' ' + tone : '');
+  }
+
+  /* ---------- Live voice streaming (WebSocket /ws/live) ---------- */
+
+  function setMicStatus(message, tone) {
+    liveMicStatus.textContent = message || '';
+    liveMicStatus.className = 'live-mic-status' + (tone ? ' ' + tone : '');
+  }
+
+  function showMicRetry(show) {
+    liveMicRetryBtn.classList.toggle('hidden', !show);
+    liveMicRetryBtn.disabled = !show || liveMicStarting;
+  }
+
+  function setLivePartial(text) {
+    const value = text || '';
+    if (value) {
+      livePartial.textContent = value;
+      livePartial.classList.remove('hidden');
+    } else {
+      livePartial.textContent = '';
+      livePartial.classList.add('hidden');
+    }
+  }
+
+  function liveAudioBusy() {
+    return !!(liveWs || liveMediaStream || liveAudioCtx || liveSourceNode || liveProcessorNode || liveMuteGain);
+  }
+
+  function stopLiveAudioNodes() {
+    if (liveProcessorNode) {
+      try { liveProcessorNode.onaudioprocess = null; } catch (_) {}
+      try { liveProcessorNode.disconnect(); } catch (_) {}
+      liveProcessorNode = null;
+    }
+    if (liveSourceNode) {
+      try { liveSourceNode.disconnect(); } catch (_) {}
+      liveSourceNode = null;
+    }
+    if (liveMuteGain) {
+      try { liveMuteGain.disconnect(); } catch (_) {}
+      liveMuteGain = null;
+    }
+    if (liveMediaStream) {
+      try { liveMediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      liveMediaStream = null;
+    }
+    if (liveAudioCtx) {
+      const ctx = liveAudioCtx;
+      liveAudioCtx = null;
+      try {
+        const p = ctx.close();
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      } catch (_) {}
+    }
+  }
+
+  function detachLiveWs(closeCode) {
+    const ws = liveWs;
+    liveWs = null;
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(typeof closeCode === 'number' ? closeCode : 1000);
+      } else if (ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    } catch (_) {}
+  }
+
+  function cleanupLiveAudio(closeCode) {
+    liveAudioGen++;
+    liveMicStarting = false;
+    stopLiveAudioNodes();
+    detachLiveWs(closeCode);
+    liveWsPartial = '';
+    setLivePartial('');
+    showMicRetry(false);
+  }
+
+  function leaveLiveAudioUi() {
+    if (liveAudioBusy() || liveMicStarting || liveMicError || liveAudioAttempted) {
+      cleanupLiveAudio(1000);
+      liveMicError = '';
+      liveAudioAttempted = false;
+      setMicStatus('', '');
+      showMicRetry(false);
+    }
+  }
+
+  function stopLiveAudioForUnload() {
+    cleanupLiveAudio(1000);
+    liveMicStarting = false;
+    liveMicError = '';
+    liveAudioAttempted = false;
+  }
+
+  function createResumedAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error('浏览器不支持音频采集（AudioContext 不可用）');
+    const ctx = new AudioCtx();
+    try {
+      const p = ctx.resume();
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (_) {}
+    return ctx;
+  }
+
+  function floatToInt16(sample) {
+    let s = sample;
+    if (s > 1) s = 1;
+    else if (s < -1) s = -1;
+    const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return v;
+  }
+
+  function downsampleToPcm16Buffer(input, fromRate, toRate) {
+    if (!input || input.length === 0) return null;
+    const ratio = fromRate / toRate;
+    let outLength;
+    if (fromRate === toRate) {
+      outLength = input.length;
+    } else {
+      outLength = Math.floor(input.length * toRate / fromRate);
+    }
+    if (outLength <= 0) return null;
+    const buffer = new ArrayBuffer(outLength * 2);
+    const view = new DataView(buffer);
+    let offset = 0;
+    if (fromRate === toRate) {
+      for (let i = 0; i < outLength; i++) {
+        view.setInt16(offset, floatToInt16(input[i]), true);
+        offset += 2;
+      }
+    } else if (ratio > 1) {
+      for (let i = 0; i < outLength; i++) {
+        const start = Math.floor(i * ratio);
+        const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        let count = 0;
+        for (let j = start; j < end; j++) {
+          sum += input[j] || 0;
+          count++;
+        }
+        view.setInt16(offset, floatToInt16(count > 0 ? sum / count : 0), true);
+        offset += 2;
+      }
+    } else {
+      for (let i = 0; i < outLength; i++) {
+        const idx = Math.min(input.length - 1, Math.floor(i * ratio));
+        view.setInt16(offset, floatToInt16(input[idx] || 0), true);
+        offset += 2;
+      }
+    }
+    return buffer;
+  }
+
+  function describeMicError(err) {
+    if (!window.isSecureContext) return '需要 HTTPS 安全上下文（请用 https:// 打开本页）';
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return '麦克风权限被拒绝，请在浏览器地址栏允许本页使用麦克风';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '未检测到可用的麦克风';
+    if (name === 'NotReadableError') return '麦克风被其他程序占用，请关闭后重试';
+    if (err && err.message) return err.message;
+    return '无法打开麦克风';
+  }
+
+  function describeLiveError(code, message) {
+    if (code === 'speech_not_ready') {
+      return '离线语音模型未安装，请到手机「设置 → 语音与实时指令」下载（约 104 MB）；可继续用实时文字';
+    }
+    if (code === 'busy') return '已有网页语音连接（请关闭其他页面）；可继续用实时文字';
+    if (code === 'live_not_active') return '实时指令未开启，请重新开启；可继续用实时文字';
+    return (message || '实时语音连接失败') + '（可继续用实时文字）';
+  }
+
+  function handleLiveWsMessage(ws, ev) {
+    if (liveWs !== ws || typeof ev.data !== 'string') return;
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (_) { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'partial') {
+      liveWsPartial = typeof msg.text === 'string' ? msg.text : '';
+      setLivePartial(liveWsPartial);
+    } else if (msg.type === 'final') {
+      liveWsPartial = '';
+      setLivePartial('');
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      if (text) setLiveStatus('识别：' + text, '');
+    } else if (msg.type === 'result') {
+      const action = typeof msg.action === 'string' ? msg.action : '';
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      let message = typeof msg.message === 'string' ? msg.message : '';
+      if (action === 'submitted') message = '已下发执行：' + (text || message);
+      else if (action === 'appended') message = '已继续当前任务：' + (text || message);
+      else if (action === 'replaced') message = '已判断为新任务并切换：' + (text || message);
+      else if (action === 'stopped') message = message || '已终止当前任务（实时指令仍开启）';
+      else if (action === 'confirmed') message = message || '已确认';
+      else if (action === 'rejected') message = '未执行：' + (message || '实时指令被拒绝');
+      setLiveStatus(message, action === 'rejected' ? 'danger' : (action === 'stopped' ? 'warn' : 'ok'));
+      pollState();
+    } else if (msg.type === 'error') {
+      const code = typeof msg.code === 'string' ? msg.code : '';
+      const message = typeof msg.message === 'string' ? msg.message : '';
+      cleanupLiveAudio(1000);
+      liveMicError = describeLiveError(code, message);
+      setMicStatus(liveMicError, 'danger');
+      showMicRetry(true);
+    } else if (msg.type === 'live_stopped') {
+      cleanupLiveAudio(1000);
+      liveMicError = '';
+      setMicStatus('', '');
+      showMicRetry(false);
+      pollState();
+    }
+  }
+
+  async function startLiveAudio(preCtx) {
+    if (!paired || liveClient !== 'web' || liveMicStarting || liveAudioBusy()) return;
+    liveMicStarting = true;
+    liveAudioAttempted = true;
+    liveMicError = '';
+    const gen = ++liveAudioGen;
+    setMicStatus('语音连接中…', 'warn');
+    showMicRetry(false);
+    let ctx = preCtx || null;
+    let stream = null;
+    try {
+      if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('需要 HTTPS 安全上下文（请用 https:// 打开本页）');
+      }
+      if (!ctx) ctx = createResumedAudioContext();
+      if (ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch (_) {}
+      }
+      if (gen !== liveAudioGen || !paired || liveClient !== 'web') {
+        if (ctx) {
+          try {
+            const p = ctx.close();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+          } catch (_) {}
+        }
+        return;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+      if (gen !== liveAudioGen || !paired || liveClient !== 'web') {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+        stream = null;
+        if (ctx) {
+          try {
+            const p = ctx.close();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+          } catch (_) {}
+        }
+        return;
+      }
+      liveMediaStream = stream;
+      liveAudioCtx = ctx;
+      stream = null;
+      const source = ctx.createMediaStreamSource(liveMediaStream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const muteGain = ctx.createGain();
+      muteGain.gain.value = 0;
+      source.connect(processor);
+      processor.connect(muteGain);
+      muteGain.connect(ctx.destination);
+      liveSourceNode = source;
+      liveProcessorNode = processor;
+      liveMuteGain = muteGain;
+
+      const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/live');
+      ws.binaryType = 'arraybuffer';
+      liveWs = ws;
+      const captureCtx = ctx;
+      processor.onaudioprocess = function (ev) {
+        if (liveWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+        try {
+          const input = ev.inputBuffer.getChannelData(0);
+          const pcm = downsampleToPcm16Buffer(input, captureCtx.sampleRate, 16000);
+          if (pcm && pcm.byteLength > 0) ws.send(pcm);
+        } catch (_) {}
+      };
+      ws.onopen = function () {
+        if (liveWs !== ws || gen !== liveAudioGen) return;
+        liveMicStarting = false;
+        liveMicError = '';
+        setMicStatus('麦克风已开启，说话即可执行', 'ok');
+        showMicRetry(false);
+      };
+      ws.onmessage = function (ev) {
+        if (liveWs !== ws || gen !== liveAudioGen) return;
+        handleLiveWsMessage(ws, ev);
+      };
+      ws.onerror = function () {};
+      ws.onclose = function () {
+        if (liveWs !== ws || gen !== liveAudioGen) return;
+        liveWs = null;
+        stopLiveAudioNodes();
+        liveWsPartial = '';
+        setLivePartial('');
+        liveMicStarting = false;
+        if (!paired || liveClient !== 'web') {
+          setMicStatus('', '');
+          showMicRetry(false);
+          return;
+        }
+        liveMicError = '';
+        setMicStatus('实时语音连接已断开', 'warn');
+        showMicRetry(true);
+      };
+    } catch (err) {
+      if (gen === liveAudioGen) liveAudioGen++;
+      liveMicStarting = false;
+      if (stream) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      }
+      if (liveWs) detachLiveWs(1000);
+      stopLiveAudioNodes();
+      if (ctx) {
+        try {
+          const p = ctx.close();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (_) {}
+      }
+      liveWsPartial = '';
+      setLivePartial('');
+      if (paired && liveClient === 'web') {
+        liveMicError = '麦克风不可用：' + describeMicError(err) + '（可继续用实时文字）';
+        setMicStatus(liveMicError, 'danger');
+        showMicRetry(true);
+      }
+    }
+  }
+
+  function refreshRecordTimer() {
+    if (!liveRecording || !liveRecording.active) return;
+    const elapsed = recordAnchor.baseMs + Math.max(0, Date.now() - recordAnchor.atMs);
+    recordInfo.textContent = formatMmSs(elapsed) + ' · 已录 ' + (liveRecording.steps || 0) + ' 步';
+    recordInfo.classList.remove('idle');
+  }
+
+  function updateRecordUi() {
+    const active = !!(liveRecording && liveRecording.active);
+    recordBtn.textContent = active ? '■ 停止录制' : '● 录制';
+    recordBtn.classList.toggle('recording', active);
+    recordBtn.disabled = recordBtnInFlight || liveClient !== 'web';
+    if (active) {
+      refreshRecordTimer();
+    } else {
+      recordInfo.classList.add('idle');
+      recordInfo.textContent = '录制成功步骤，停止后保存片段';
+    }
+  }
+
+  function applyRecording(recording, serverTime) {
+    const active = !!(recording && recording.active);
+    if (!active) {
+      liveRecording = null;
+      updateRecordUi();
+      return;
+    }
+    const startedAt = Number(recording.started_at) || 0;
+    const steps = typeof recording.steps === 'number' ? recording.steps : 0;
+    const prev = liveRecording;
+    if (!prev || !prev.active || prev.startedAt !== startedAt) {
+      const nowServer = typeof serverTime === 'number' ? serverTime : Date.now();
+      recordAnchor = {
+        baseMs: Math.max(0, nowServer - startedAt),
+        atMs: Date.now()
+      };
+    }
+    liveRecording = { active: true, startedAt: startedAt, steps: steps };
+    updateRecordUi();
+  }
+
+  function liveLineStatusMeta(line) {
+    if (!line || !line.task_id || !line.status) return null;
+    const status = String(line.status);
+    if (status === 'unknown') return { text: '未知', tone: 'neutral' };
+    return taskStatusMeta({
+      status: status,
+      pending_confirmation: line.waiting_confirmation ? { pending: true } : null
+    });
+  }
+
+  function renderLiveLines(lines) {
+    const nextLines = Array.isArray(lines) ? lines : [];
+    const signature = JSON.stringify(nextLines);
+    if (signature === lastLiveLinesSignature) return;
+    lastLiveLinesSignature = signature;
+    const atBottom = liveLines.scrollHeight - liveLines.scrollTop - liveLines.clientHeight < 8;
+    const prevScrollTop = liveLines.scrollTop;
+    liveLines.textContent = '';
+    if (nextLines.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = '还没有实时指令，输入一句文字回车即可立即执行。';
+      liveLines.appendChild(empty);
+      return;
+    }
+    nextLines.forEach(function (line) {
+      const row = document.createElement('div');
+      row.className = 'live-line';
+      const kind = line.kind === 'append' ? 'append' : (line.kind === 'stop' ? 'stop' : (line.kind === 'confirm' ? 'confirm' : 'instruction'));
+      const tag = document.createElement('span');
+      tag.className = 'live-kind ' + kind;
+      tag.textContent = kind === 'append' ? '追加' : (kind === 'stop' ? '终止' : (kind === 'confirm' ? '确认' : '指令'));
+      const text = document.createElement('span');
+      text.className = 'live-line-text';
+      text.textContent = line.text || '';
+      row.appendChild(tag);
+      row.appendChild(text);
+      const statusMeta = liveLineStatusMeta(line);
+      if (statusMeta) {
+        const badge = document.createElement('span');
+        badge.className = 'live-line-status ' + statusMeta.tone;
+        badge.textContent = statusMeta.text;
+        const detail = [line.error_code, line.summary].filter(function (value) {
+          return typeof value === 'string' && value.trim().length > 0;
+        }).join(' · ');
+        if (detail) {
+          badge.title = detail;
+          badge.setAttribute('aria-label', statusMeta.text + '：' + detail);
+        }
+        row.appendChild(badge);
+      }
+      liveLines.appendChild(row);
+    });
+    if (atBottom) {
+      liveLines.scrollTop = liveLines.scrollHeight;
+    } else {
+      liveLines.scrollTop = prevScrollTop;
+    }
+  }
+
+  function refreshLiveControls() {
+    const isWeb = liveClient === 'web';
+    liveStartBtn.disabled = liveStartInFlight || liveClient === 'phone' || liveClient === 'web';
+    // Keep the live input enabled while a request is in flight so it never loses focus/keystrokes.
+    liveTextInput.disabled = !isWeb;
+    liveSendBtn.disabled = !isWeb || liveSendInFlight;
+    liveStopBtn.disabled = !isWeb || liveStopInFlight;
+    updateRecordUi();
+  }
+
+  function renderLive(data) {
+    const live = data.live || null;
+    applyRecording(data.recording || null, data.server_time);
+    if (live && live.client === 'web') {
+      liveClient = 'web';
+      liveIdle.classList.add('hidden');
+      livePhoneNote.classList.add('hidden');
+      livePanel.classList.remove('hidden');
+      liveBadge.textContent = '实时中';
+      liveBadge.className = 'badge running';
+      liveStatusText.textContent = '实时指令进行中 · 每句话立即执行';
+      const wsOpen = !!(liveWs && liveWs.readyState === WebSocket.OPEN);
+      const statePartial = typeof live.partial === 'string' ? live.partial : '';
+      setLivePartial(wsOpen ? liveWsPartial : (statePartial || liveWsPartial));
+      renderLiveLines(Array.isArray(live.lines) ? live.lines : []);
+      if (!liveAudioAttempted && !liveMicStarting) {
+        liveAudioAttempted = true;
+        if (!liveMicError) {
+          setMicStatus('实时语音未连接，可点击「重连语音」', 'warn');
+          showMicRetry(true);
+        }
+      }
+    } else if (live && live.client === 'phone') {
+      leaveLiveAudioUi();
+      liveClient = 'phone';
+      liveIdle.classList.remove('hidden');
+      livePanel.classList.add('hidden');
+      livePhoneNote.classList.remove('hidden');
+      const partial = typeof live.partial === 'string' ? live.partial.trim() : '';
+      livePhoneNote.textContent = partial
+        ? '手机正在实时指令中（' + partial + '）；请先在手机上停止后再使用网页端。'
+        : '手机正在实时指令中；请先在手机上停止实时指令，再使用网页端。';
+      liveBadge.textContent = '手机实时中';
+      liveBadge.className = 'badge warn';
+      liveStartBtn.disabled = true;
+    } else {
+      leaveLiveAudioUi();
+      liveClient = null;
+      liveIdle.classList.remove('hidden');
+      livePanel.classList.add('hidden');
+      livePhoneNote.classList.add('hidden');
+      liveBadge.textContent = '';
+      liveBadge.className = 'badge hidden';
+      liveStartBtn.disabled = liveStartInFlight;
+    }
+    refreshLiveControls();
+  }
+
+  async function startLive() {
+    if (liveStartInFlight || liveClient) return;
+    liveStartInFlight = true;
+    setLiveStartStatus('', '');
+    setLiveStatus('', '');
+    liveMicError = '';
+    refreshLiveControls();
+    let pendingCtx = null;
+    try { pendingCtx = createResumedAudioContext(); } catch (_) { pendingCtx = null; }
+    try {
+      const data = await API.liveStart();
+      setLiveStatus(data.message || '已开启实时指令', 'ok');
+      await pollState();
+      if (liveClient === 'web') {
+        const ctxToUse = pendingCtx;
+        pendingCtx = null;
+        startLiveAudio(ctxToUse);
+      }
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.network) {
+        setLiveStartStatus('无法连接手机，请检查网页控制台是否已开启', 'danger');
+      } else {
+        setLiveStartStatus((err.data && err.data.message) || err.message || '无法开启实时指令', 'danger');
+      }
+    } finally {
+      if (pendingCtx) {
+        try {
+          const p = pendingCtx.close();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (_) {}
+      }
+      liveStartInFlight = false;
+      refreshLiveControls();
+    }
+  }
+
+  async function stopLive() {
+    if (liveStopInFlight) return;
+    liveStopInFlight = true;
+    leaveLiveAudioUi();
+    refreshLiveControls();
+    try {
+      const data = await API.liveStop();
+      let message = data.message || '已停止实时指令';
+      if (data.segment_saved) {
+        message = '已停止实时指令，自动保存片段「' + (data.segment_title || '实时指令片段') + '」（' + (data.segment_steps || 0) + ' 步）';
+      }
+      setLiveStartStatus(message, 'ok');
+      setLiveStatus(message, 'ok');
+      await pollState();
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.network) {
+        setLiveStatus('无法连接手机', 'danger');
+      } else {
+        setLiveStatus((err.data && err.data.message) || err.message || '停止实时指令失败', 'danger');
+      }
+    } finally {
+      liveStopInFlight = false;
+      refreshLiveControls();
+    }
+  }
+
+  async function sendLiveText() {
+    if (liveSendInFlight) return;
+    const text = liveTextInput.value.trim();
+    if (!text) {
+      setLiveStatus('请输入实时指令', 'warn');
+      liveTextInput.focus();
+      return;
+    }
+    if (liveTextDraftStale) {
+      // The confirmation this draft was bound to changed/disappeared: discard the stale draft
+      // instead of submitting it against a newer confirmation or as an ordinary instruction.
+      liveTextInput.value = '';
+      liveTextDraftInstanceId = undefined;
+      liveTextDraftStale = false;
+      setLiveStatus('确认已变化，请重新输入指令', 'danger');
+      liveTextInput.focus();
+      return;
+    }
+    liveSendInFlight = true;
+    refreshLiveControls();
+    try {
+      const confirmInstanceId = liveTextDraftInstanceId === undefined ? null : liveTextDraftInstanceId;
+      const data = await API.liveText(text, confirmInstanceId);
+      if (liveTextInput.value.trim() === text) liveTextInput.value = '';
+      liveTextDraftInstanceId = undefined;
+      liveTextDraftStale = false;
+      const action = data.action || '';
+      let message = data.message || '已发送';
+      if (action === 'submitted') message = '已开始执行：' + text;
+      else if (action === 'appended') message = '正在继续当前任务（追加）：' + text;
+      else if (action === 'replaced') message = '已判断为新任务并切换：' + text;
+      else if (action === 'stopped') message = data.message || '已终止当前任务（实时指令仍开启）';
+      else if (action === 'confirmed') message = data.message || ('已确认：' + text);
+      setLiveStatus(message, action === 'stopped' ? 'warn' : (action === 'rejected' ? 'danger' : 'ok'));
+      await pollState();
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.network) {
+        setLiveStatus('无法连接手机', 'danger');
+      } else {
+        setLiveStatus((err.data && err.data.message) || err.message || '实时指令发送失败', 'danger');
+      }
+    } finally {
+      liveSendInFlight = false;
+      refreshLiveControls();
+      // Stay in the input for the next instruction after pressing Enter / clicking 发送.
+      if (liveClient === 'web' && !liveTextInput.disabled) {
+        liveTextInput.focus();
+        const end = liveTextInput.value.length;
+        try { liveTextInput.setSelectionRange(end, end); } catch (_) {}
+      }
+    }
+  }
+
+  async function toggleSegmentRecording() {
+    if (recordBtnInFlight || liveClient !== 'web') return;
+    recordBtnInFlight = true;
+    refreshLiveControls();
+    try {
+      if (liveRecording && liveRecording.active) {
+        const data = await API.recordingStop();
+        const title = data.title || '实时指令片段';
+        const steps = typeof data.steps === 'number' ? data.steps : 0;
+        setLiveStatus('已保存片段：' + title + '（' + steps + ' 步）', 'ok');
+        await pollState();
+      } else {
+        await API.recordingStart();
+        setLiveStatus('录制中：成功执行的操作会进入片段，不打断任务', 'rec');
+        await pollState();
+      }
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.network) {
+        setLiveStatus('无法连接手机', 'danger');
+      } else {
+        setLiveStatus((err.data && err.data.message) || err.message || '录制操作失败', 'danger');
+      }
+    } finally {
+      recordBtnInFlight = false;
+      refreshLiveControls();
+    }
+  }
+
+  /* ---------- Controls & requests ---------- */
+
+  function updateMicButton() {
+    if (recognizing) {
+      micBtn.textContent = '正在识别…';
+      micBtn.disabled = true;
+      micBtn.classList.remove('recording');
+    } else if (recording) {
+      const sec = Math.min(30, Math.floor((Date.now() - recordStartAt) / 1000));
+      micBtn.textContent = '⏹ 点一下结束（' + sec + ' 秒）';
+      micBtn.disabled = false;
+      micBtn.classList.add('recording');
+    } else {
+      micBtn.textContent = '🎤 点一下开始说话';
+      micBtn.disabled = false;
+      micBtn.classList.remove('recording');
+    }
+  }
+
+  function refreshControlStates() {
+    sendBtn.disabled = sendInFlight;
+    stopBtn.disabled = stopInFlight || !lastActiveTask;
+    appendInput.disabled = appendInFlight || !lastActiveTask;
+    appendBtn.disabled = appendInFlight || !lastActiveTask;
+    logoutBtn.disabled = logoutInFlight;
+    updateMicButton();
+  }
+
+  async function submitTask(overrideText) {
+    if (sendInFlight) return false;
+    const value = (overrideText !== undefined ? String(overrideText) : instructionInput.value).trim();
+    if (!value) {
+      setInputStatus('请输入任务内容', 'warn');
+      return false;
+    }
+    sendInFlight = true;
+    refreshControlStates();
+    try {
+      const submitted = await API.task(value);
+      const submittedId = submitted && submitted.task_id ? String(submitted.task_id) : '';
+      if (instructionInput.value.trim() === value) instructionInput.value = '';
+      if (submittedId) {
+        setMyTask(submittedId, value);
+      }
+      setInputStatus('已发送，任务已开始执行', 'ok');
+      await pollState();
+      if (!submittedId && taskCurrent && taskCurrent.task_id) {
+        setMyTask(taskCurrent.task_id, value, taskCurrent);
+      }
+      return true;
+    } catch (err) {
+      if (err.status === 401) return false;
+      if (err.status === 409 && err.code === 'busy') {
+        setInputStatus((err.data && err.data.message) || '手机正在执行其他任务，请先等待或点击停止', 'warn');
+      } else if (err.network) {
+        setInputStatus('无法连接手机，请检查网页控制台是否已开启', 'danger');
+      } else {
+        setInputStatus(err.message || '发送失败', 'danger');
+      }
+      return false;
+    } finally {
+      sendInFlight = false;
+      refreshControlStates();
+    }
+  }
+
+  async function stopTask() {
+    if (stopInFlight) return;
+    stopInFlight = true;
+    refreshControlStates();
+    try {
+      await API.stop();
+      setInputStatus('已发送停止请求', 'ok');
+      await pollState();
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.status === 409) {
+        setInputStatus((err.data && err.data.message) || '当前没有正在执行的任务', 'warn');
+      } else if (err.network) {
+        setInputStatus('无法连接手机', 'danger');
+      } else {
+        setInputStatus(err.message || '停止失败', 'danger');
+      }
+    } finally {
+      stopInFlight = false;
+      refreshControlStates();
+    }
+  }
+
+  async function sendAppend() {
+    if (appendInFlight) return;
+    const text = appendInput.value.trim();
+    if (!text) {
+      setInputStatus('请输入补充内容', 'warn');
+      return;
+    }
+    appendInFlight = true;
+    refreshControlStates();
+    try {
+      await API.instruction(text);
+      appendInput.value = '';
+      setInputStatus('补充指令已发送', 'ok');
+      await pollState();
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.status === 409) {
+        setInputStatus((err.data && err.data.message) || '当前没有正在执行的任务', 'warn');
+      } else if (err.network) {
+        setInputStatus('无法连接手机', 'danger');
+      } else {
+        setInputStatus(err.message || '发送失败', 'danger');
+      }
+    } finally {
+      appendInFlight = false;
+      refreshControlStates();
+    }
+  }
+
+  async function doLogout() {
+    if (logoutInFlight) return;
+    logoutInFlight = true;
+    refreshControlStates();
+    try { await API.logout(); } catch (_) {}
+    logoutInFlight = false;
+    enterPairView('已退出配对，如需继续请重新输入访问码');
+  }
+
+  /* ---------- Pairing ---------- */
+
+  function startPairCooldown(seconds) {
+    pairLockedUntil = Date.now() + seconds * 1000;
+    pairBtn.disabled = true;
+    if (pairCooldownTimer) clearInterval(pairCooldownTimer);
+    const tick = function () {
+      const remain = Math.ceil((pairLockedUntil - Date.now()) / 1000);
+      if (remain <= 0) {
+        clearInterval(pairCooldownTimer);
+        pairCooldownTimer = null;
+        pairLockedUntil = 0;
+        pairBtn.disabled = false;
+        setPairError('');
+        return;
+      }
+      setPairError('尝试过多，请稍后再试（' + remain + ' 秒）');
+    };
+    tick();
+    pairCooldownTimer = setInterval(tick, 1000);
+  }
+
+  async function doPair(event) {
+    if (event) event.preventDefault();
+    if (pairInFlight || pairLockedUntil > 0) return;
+    const code = pinInput.value.replace(/\D/g, '').trim();
+    if (code.length !== 6) {
+      setPairError('请输入 6 位数字访问码');
+      return;
+    }
+    pairInFlight = true;
+    pairBtn.disabled = true;
+    setPairError('');
+    try {
+      await API.pair(code);
+      pinInput.value = '';
+      enterMain();
+    } catch (err) {
+      if (err.status === 429) {
+        const retry = (err.data && Number(err.data.retry_after_s)) || 60;
+        startPairCooldown(retry);
+      } else if (err.status === 401) {
+        setPairError('访问码不正确');
+        pinInput.select();
+      } else if (err.network) {
+        setPairError('无法连接手机，请确认网页控制台已开启并检查地址');
+      } else {
+        setPairError(err.message || '配对失败');
+      }
+    } finally {
+      pairInFlight = false;
+      if (pairLockedUntil <= 0) pairBtn.disabled = false;
+    }
+  }
+
+  function enterMain() {
+    paired = true;
+    pairView.classList.add('hidden');
+    mainView.classList.remove('hidden');
+    connBanner.classList.add('hidden');
+    lastTaskKey = '';
+    lastRecentSignature = '';
+    taskCurrent = null;
+    elapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+    clearMyTask();
+    setInputStatus('', '');
+    startPolling();
+  }
+
+  function resetTaskUi() {
+    clearScreenPreview(true);
+    taskCurrent = null;
+    lastActiveTask = false;
+    lastTaskKey = '';
+    lastRecentSignature = '';
+    elapsedState = { taskId: null, baseMs: 0, atMs: 0, running: false };
+    clearMyTask();
+    taskBody.classList.add('hidden');
+    taskBadge.classList.add('hidden');
+    taskControls.classList.add('hidden');
+    taskEmpty.classList.remove('hidden');
+    taskResult.classList.add('hidden');
+    taskResult.textContent = '';
+    pendingBanner.classList.add('hidden');
+    resetConfirmUi();
+    recentList.textContent = '';
+    liveClient = null;
+    liveStartInFlight = false;
+    liveStopInFlight = false;
+    liveSendInFlight = false;
+    recordBtnInFlight = false;
+    lastLiveLinesSignature = '';
+    liveRecording = null;
+    recordAnchor = { baseMs: 0, atMs: 0 };
+    cleanupLiveAudio(1000);
+    liveMicStarting = false;
+    liveMicError = '';
+    liveAudioAttempted = false;
+    liveWsPartial = '';
+    setMicStatus('', '');
+    showMicRetry(false);
+    liveLines.textContent = '';
+    livePartial.textContent = '';
+    livePartial.classList.add('hidden');
+    livePanel.classList.add('hidden');
+    liveIdle.classList.remove('hidden');
+    livePhoneNote.classList.add('hidden');
+    liveBadge.textContent = '';
+    liveBadge.className = 'badge hidden';
+    liveTextInput.value = '';
+    liveTextDraftInstanceId = undefined;
+    liveTextDraftStale = false;
+    setLiveStartStatus('', '');
+    setLiveStatus('', '');
+    updateRecordUi();
+  }
+
+  function enterPairView(message) {
+    paired = false;
+    stopPolling();
+    stopRecording(true);
+    recognizing = false;
+    resetTaskUi();
+    mainView.classList.add('hidden');
+    pairView.classList.remove('hidden');
+    connBanner.classList.add('hidden');
+    setInputStatus('', '');
+    setPairError(message || '');
+    pinInput.value = '';
+    setTimeout(function () { pinInput.focus(); }, 30);
+  }
+
+  function onUnauthorized() {
+    if (!paired) return;
+    enterPairView('配对已失效，请重新输入访问码');
+  }
+
+  /* ---------- Recording & WAV upload ---------- */
+
+  function releaseTracks() {
+    if (mediaStream) {
+      try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      mediaStream = null;
+    }
+  }
+
+  function cleanupRecorder() {
+    recording = false;
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    releaseTracks();
+    mediaRecorder = null;
+    recordChunks = [];
+    updateMicButton();
+    refreshControlStates();
+  }
+
+  async function startRecording() {
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setInputStatus('当前环境无法使用麦克风：请使用 HTTPS 地址（https://…）打开本页面', 'danger');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setInputStatus('当前浏览器不支持录音（MediaRecorder 不可用），请使用新版 Chrome / Edge / Firefox', 'danger');
+      return;
+    }
+    releaseTracks();
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+    } catch (err) {
+      mediaStream = null;
+      const name = err && err.name;
+      let message = '无法打开麦克风';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        message = '麦克风权限被拒绝：请在浏览器地址栏允许本页面使用麦克风后重试';
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        message = '未检测到可用的麦克风';
+      } else if (name === 'NotReadableError') {
+        message = '麦克风被其他程序占用，请关闭后重试';
+      } else if (err && err.message) {
+        message = '无法打开麦克风：' + err.message;
+      }
+      setInputStatus(message, 'danger');
+      return;
+    }
+
+    const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    let options = {};
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidates[i])) {
+          options = { mimeType: candidates[i] };
+          break;
+        }
+      } catch (_) {}
+    }
+
+    let recorder;
+    try {
+      recorder = new MediaRecorder(mediaStream, options);
+    } catch (err) {
+      try {
+        recorder = new MediaRecorder(mediaStream);
+        options = {};
+      } catch (err2) {
+        releaseTracks();
+        setInputStatus('初始化录音失败：' + ((err2 && err2.message) || '浏览器不支持'), 'danger');
+        return;
+      }
+    }
+
+    mediaRecorder = recorder;
+    recordChunks = [];
+    discardRecording = false;
+    recordAutoStop = false;
+
+    recorder.ondataavailable = function (e) {
+      if (e.data && e.data.size > 0) recordChunks.push(e.data);
+    };
+    recorder.onerror = function (e) {
+      const msg = (e && e.error && e.error.message) || '录音出错';
+      recognizing = false;
+      cleanupRecorder();
+      setInputStatus('录音失败：' + msg, 'danger');
+    };
+    recorder.onstop = function () {
+      const chunks = recordChunks.slice();
+      const mime = recorder.mimeType || options.mimeType || 'audio/webm';
+      const discard = discardRecording;
+      const autoStopped = recordAutoStop;
+      cleanupRecorder();
+      if (discard) {
+        recognizing = false;
+        updateMicButton();
+        refreshControlStates();
+        return;
+      }
+      if (chunks.length === 0) {
+        recognizing = false;
+        setInputStatus('没有录到音频，请重试', 'warn');
+        updateMicButton();
+        refreshControlStates();
+        return;
+      }
+      setInputStatus(autoStopped ? '已录满 30 秒，自动结束，正在识别…' : '正在识别…', '');
+      processRecording(new Blob(chunks, { type: mime })).finally(function () {
+        recognizing = false;
+        updateMicButton();
+        refreshControlStates();
+      });
+    };
+
+    try {
+      recorder.start();
+    } catch (err) {
+      cleanupRecorder();
+      setInputStatus('开始录音失败：' + ((err && err.message) || '未知错误'), 'danger');
+      return;
+    }
+
+    recording = true;
+    recordStartAt = Date.now();
+    setInputStatus('录音中… 再点一下结束', 'rec');
+    updateMicButton();
+    recordTimer = setInterval(function () {
+      if (!recording) return;
+      updateMicButton();
+      if (Date.now() - recordStartAt >= 30000) {
+        recordAutoStop = true;
+        stopRecording(false);
+      }
+    }, 250);
+  }
+
+  function stopRecording(discard) {
+    if (discard) discardRecording = true;
+    const recorder = mediaRecorder;
+    if (!recording || !recorder) {
+      recording = false;
+      releaseTracks();
+      updateMicButton();
+      return;
+    }
+    recording = false;
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    recognizing = !discard;
+    if (recorder.state === 'inactive') {
+      recognizing = false;
+      cleanupRecorder();
+      return;
+    }
+    try {
+      recorder.stop();
+    } catch (_) {
+      recognizing = false;
+      cleanupRecorder();
+      return;
+    }
+    releaseTracks();
+    updateMicButton();
+    refreshControlStates();
+  }
+
+  async function toggleRecording() {
+    if (recognizing) return;
+    if (recording) {
+      stopRecording(false);
+      return;
+    }
+    await startRecording();
+  }
+
+  function resampleLinear(input, fromRate, toRate) {
+    const ratio = fromRate / toRate;
+    const outLength = Math.max(1, Math.ceil(input.length / ratio));
+    const out = new Float32Array(outLength);
+    for (let i = 0; i < outLength; i++) {
+      const pos = i * ratio;
+      const i0 = Math.floor(pos);
+      const i1 = Math.min(input.length - 1, i0 + 1);
+      const frac = pos - i0;
+      const a = input[i0] || 0;
+      const b = input[i1] || 0;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+
+  function encodeMono16kWav(samples) {
+    const dataLength = samples.length * 2;
+    const buffer = new ArrayBuffer(44 + dataLength);
+    const view = new DataView(buffer);
+    const writeStr = function (offset, str) {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataLength, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 16000 * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataLength, true);
+    let offset = 44;
+    for (let i = 0; i < samples.length; i++) {
+      let s = samples[i];
+      if (s > 1) s = 1;
+      else if (s < -1) s = -1;
+      const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+      view.setInt16(offset, Math.max(-32768, Math.min(32767, v)), true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  async function encodeWavFromBlob(blob) {
+    const arrayBuffer = await blob.arrayBuffer();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error('当前浏览器不支持音频解码');
+    const audioCtx = new AudioCtx();
+    let decoded;
+    try {
+      decoded = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    } finally {
+      try { await audioCtx.close(); } catch (_) {}
+    }
+    if (!decoded || decoded.length === 0 || decoded.duration < 0.15) return null;
+
+    let mono;
+    if (decoded.numberOfChannels === 1) {
+      mono = new Float32Array(decoded.getChannelData(0));
+    } else {
+      const length = decoded.length;
+      const channels = decoded.numberOfChannels;
+      mono = new Float32Array(length);
+      for (let c = 0; c < channels; c++) {
+        const ch = decoded.getChannelData(c);
+        for (let i = 0; i < length; i++) mono[i] += ch[i] / channels;
+      }
+    }
+
+    let samples;
+    if (decoded.sampleRate === 16000) {
+      samples = mono;
+    } else {
+      const targetLength = Math.max(1, Math.ceil(decoded.duration * 16000));
+      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (OfflineCtx) {
+        const offline = new OfflineCtx(1, targetLength, 16000);
+        const buffer = offline.createBuffer(1, decoded.length, decoded.sampleRate);
+        buffer.getChannelData(0).set(mono);
+        const source = offline.createBufferSource();
+        source.buffer = buffer;
+        source.connect(offline.destination);
+        source.start(0);
+        const rendered = await offline.startRendering();
+        samples = new Float32Array(rendered.getChannelData(0));
+      } else {
+        samples = resampleLinear(mono, decoded.sampleRate, 16000);
+      }
+    }
+    return encodeMono16kWav(samples);
+  }
+
+  async function processRecording(blob) {
+    try {
+      const wavBlob = await encodeWavFromBlob(blob);
+      if (!wavBlob) throw new Error('录音太短，请再试一次');
+      const data = await API.recognize(wavBlob);
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) {
+        setInputStatus('没有听清，请再试一次', 'warn');
+        return;
+      }
+      instructionInput.value = text;
+      setInputStatus('识别完成：' + text, 'ok');
+      if (autoSend.checked) {
+        setInputStatus('识别完成，正在发送…', 'ok');
+        await submitTask(text);
+      }
+    } catch (err) {
+      if (err.status === 401) return;
+      if (err.status === 409 && err.code === 'speech_not_ready') {
+        setInputStatus((err.data && err.data.message) ||
+          '手机上的离线语音模型未安装，请先在手机「设置 → 语音与实时语音」下载（约 104 MB）', 'warn');
+      } else if (err.status === 400) {
+        setInputStatus((err.data && err.data.message) || '音频格式不正确（需要 16 kHz 单声道 16 位 WAV）', 'danger');
+      } else if (err.network) {
+        setInputStatus('上传识别失败：无法连接手机', 'danger');
+      } else {
+        setInputStatus('识别失败：' + (err.message || '请重试'), 'danger');
+      }
+    }
+  }
+
+  /* ---------- Event wiring ---------- */
+
+  pinInput.addEventListener('input', function () {
+    const digits = pinInput.value.replace(/\D/g, '').slice(0, 6);
+    if (pinInput.value !== digits) pinInput.value = digits;
+  });
+  pairForm.addEventListener('submit', doPair);
+  logoutBtn.addEventListener('click', doLogout);
+  myTaskClearBtn.addEventListener('click', clearMyTask);
+  taskTabMine.addEventListener('click', function () { selectTaskTab('mine', true); });
+  taskTabCurrent.addEventListener('click', function () { selectTaskTab('current', true); });
+  sendBtn.addEventListener('click', function () { submitTask(); });
+  stopBtn.addEventListener('click', stopTask);
+  appendBtn.addEventListener('click', sendAppend);
+  micBtn.addEventListener('click', toggleRecording);
+  screenBtn.addEventListener('click', function () { captureScreenFrame(); });
+  screenClearBtn.addEventListener('click', function () { clearScreenPreview(true); });
+  liveStartBtn.addEventListener('click', startLive);
+  liveStopBtn.addEventListener('click', stopLive);
+  liveSendBtn.addEventListener('click', sendLiveText);
+  confirmSubmitBtn.addEventListener('click', function () { submitConfirmText(); });
+  confirmVoiceBtn.addEventListener('click', function () { toggleConfirmVoice(); });
+  confirmInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      submitConfirmText();
+    }
+  });
+  recordBtn.addEventListener('click', toggleSegmentRecording);
+  liveTextInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      sendLiveText();
+    }
+  });
+  liveTextInput.addEventListener('input', function () {
+    // H12: freeze the confirmation instance when typing begins; empty input resets the draft.
+    if (liveTextInput.value.trim() === '') {
+      liveTextDraftInstanceId = undefined;
+      liveTextDraftStale = false;
+      return;
+    }
+    if (liveTextDraftStale) return;
+    if (liveTextDraftInstanceId === undefined) {
+      liveTextDraftInstanceId = pendingConfirmInstanceId || null;
+    }
+  });
+  appendInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      sendAppend();
+    }
+  });
+  instructionInput.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      submitTask();
+    }
+  });
+
+  try {
+    if (localStorage.getItem('dc_auto_send') === '1') autoSend.checked = true;
+  } catch (_) {}
+  autoSend.addEventListener('change', function () {
+    try { localStorage.setItem('dc_auto_send', autoSend.checked ? '1' : '0'); } catch (_) {}
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (!paired) return;
+    if (document.hidden) {
+      stopPolling();
+      clearScreenPreview(true);
+    } else {
+      startPolling();
+    }
+  });
+
+  liveMicRetryBtn.addEventListener('click', function () {
+    if (liveClient !== 'web' || liveMicStarting) return;
+    liveMicError = '';
+    showMicRetry(false);
+    startLiveAudio(null);
+  });
+  window.addEventListener('pagehide', function () {
+    if (recording || mediaStream) stopRecording(true);
+    stopLiveAudioForUnload();
+    clearScreenPreview(true);
+  });
+  window.addEventListener('beforeunload', function () {
+    if (liveWs || liveMediaStream || liveAudioCtx) stopLiveAudioForUnload();
+  });
+
+  /* ---------- Bootstrap ---------- */
+
+  (async function bootstrap() {
+    pinInput.focus();
+    try {
+      const data = await API.state();
+      paired = true;
+      pairView.classList.add('hidden');
+      mainView.classList.remove('hidden');
+      renderState(data);
+      startPolling();
+    } catch (err) {
+      paired = false;
+      pairView.classList.remove('hidden');
+      mainView.classList.add('hidden');
+      if (err && err.network) {
+        setPairError('无法连接手机，请确认网页控制台已开启并检查地址');
+      }
+    }
+  })();
+})();
+</script>
+</body>
+</html>

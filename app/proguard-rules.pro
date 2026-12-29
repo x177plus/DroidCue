@@ -1,0 +1,8 @@
+-keepattributes *Annotation*, InnerClasses
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keep class dev.droidcue.app.data.** { *; }
+-keep class dev.droidcue.app.workflow.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-keep class ai.onnxruntime.** { *; }
