@@ -118,6 +118,22 @@ class UpdateManagerTest {
     }
 
     @Test
+    fun downloadWithMultilineReleaseNotesUsesCleanUserAgent() = runBlocking {
+        val payload = ByteArray(2048) { (it % 97).toByte() }
+        server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+        val target = File(tempFolder.newFolder("updates-ua"), "droidcue-update.apk")
+        val release = testRelease(payload.size.toLong()).copy(
+            notes = "## DroidCue v0.2.0\n\n- Fix one\n- Fix two",
+        )
+        val client = UpdateClient(proxiedClient(), UpdateConfig.LATEST_RELEASE_API)
+
+        val result = client.downloadApk(release, target) { _, _ -> }
+
+        assertEquals(UpdateDownloadResult.Success, result)
+        assertEquals("DroidCue/0.2.0", server.takeRequest().getHeader("User-Agent"))
+    }
+
+    @Test
     fun downloadRejectsSizeMismatchAndRemovesPartialFile() = runBlocking {
         val payload = ByteArray(1024) { 1 }
         server.enqueue(MockResponse().setBody(Buffer().write(payload)))

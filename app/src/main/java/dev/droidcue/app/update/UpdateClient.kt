@@ -76,7 +76,7 @@ class UpdateClient(
             val request = Request.Builder()
                 .url(release.asset.downloadUrl)
                 .header("Accept", "application/octet-stream")
-                .header("User-Agent", "${UpdateConfig.USER_AGENT}/$release.version")
+                .header("User-Agent", "${UpdateConfig.USER_AGENT}/${release.version}")
                 .get()
                 .build()
             client.newCall(request).execute().use { response ->
