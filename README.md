@@ -77,7 +77,7 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 - Embedded Streamable HTTP JSON-RPC 2.0 service (`POST /mcp`) with Bearer Token authentication; defaults to `127.0.0.1:28765`, with optional LAN access.
 - Tools: `run_task`, `get_task`, `stop_task`, `send_instruction`; asynchronous execution, with `get_task` supporting long polling up to 30 seconds; does not return screenshots or UI trees.
 - `run_task.max_duration_ms` (default 300000, range 5000–1800000) applies across direct starts, queueing, and matched automation workflows; `on_busy=queue|reject`, queue limits, and `idempotency_key` (persisted for 24h) are all implemented.
-- Confirmation can only be completed on the phone or a paired web console; MCP cannot approve on the user's behalf.
+- Confirmation can only be completed on the phone or a paired web console; MCP cannot approve on the user's behalf. While a task is blocked on a confirmation, `get_task` reports `pending_user_action` with `type: "confirmation"` and the action being confirmed.
 
 ### Web Console (Desktop Browser)
 

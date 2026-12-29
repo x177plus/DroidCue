@@ -4,6 +4,7 @@ import dev.droidcue.app.data.AppDatabase
 import dev.droidcue.app.data.SecureStore
 import dev.droidcue.app.data.SettingsStore
 import dev.droidcue.app.data.newId
+import dev.droidcue.app.task.ConfirmationRequest
 import dev.droidcue.app.task.McpSubmitResult
 import dev.droidcue.app.task.McpTaskLimits
 import dev.droidcue.app.task.McpTaskStatus
@@ -813,9 +814,28 @@ class McpServer(
                 put("message", status.pendingUserMessage ?: "请在手机上处理")
             }
         } else {
-            put("pending_user_action", JsonNull)
+            val awaiting = pendingConfirmationFor(status)
+            if (awaiting != null) {
+                putJsonObject("pending_user_action") {
+                    put("type", "confirmation")
+                    put("message", "等待你确认：${awaiting.action}")
+                }
+            } else {
+                put("pending_user_action", JsonNull)
+            }
         }
         put("called_at", System.currentTimeMillis())
+    }
+
+    /**
+     * Active confirmation wait (phone/web only) for this exact running task. Terminal needs_user
+     * states carry their own pending_user_action; this covers the in-flight block so an MCP host
+     * can tell the task is waiting on the user instead of parsing progress text.
+     */
+    private fun pendingConfirmationFor(status: McpTaskStatus): ConfirmationRequest? {
+        if (status.terminal) return null
+        val pending = runCatching { taskEngine.confirmationManager.pending.value }.getOrNull() ?: return null
+        return pending.takeIf { it.taskId.isNotBlank() && it.taskId == status.taskId }
     }
 
     private fun toolResult(id: JsonElement, structured: JsonObject): String {

@@ -77,7 +77,7 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 - 内嵌 Streamable HTTP JSON-RPC 2.0 服务（`POST /mcp`），Bearer Token 鉴权；默认 `127.0.0.1:28765`，可选局域网访问。
 - 工具：`run_task`、`get_task`、`stop_task`、`send_instruction`；异步执行，`get_task` 支持最长 30 秒长轮询；不返回截图或界面树。
 - `run_task.max_duration_ms`（默认 300000，范围 5000–1800000）贯穿直接启动、排队与命中的自动化流程；`on_busy=queue|reject`、队列上限、`idempotency_key`（持久化 24h）均已实现。
-- 确认只能由手机端或已配对网页控制台完成，MCP 不能代批。
+- 确认只能由手机端或已配对网页控制台完成，MCP 不能代批；任务等待确认期间，`get_task` 会在 `pending_user_action` 中返回 `type: "confirmation"` 与待确认动作说明。
 
 ### 网页控制台（电脑浏览器）
 
