@@ -793,7 +793,9 @@
   "已保存为草稿；试运行通过后请在详情中保存流程": "Saved as draft; after a test run passes, save the workflow from details",
   "按已保存的流程立即重放，不创建或启用定时自动化、不改模板；每轮仍需手动确认高风险动作。": "Replays immediately using the saved workflow without creating or enabling scheduled automation or changing the template; high-risk actions still require manual confirmation each round.",
   "按名运行的流程任务记录绑定运行时的流程内容；不提供确定性重复执行，修复完成后可另存为草稿。": "Workflow task records run by name are bound to the workflow content from that run; deterministic re-run is unavailable, and after repair you can save a draft separately.",
-  "来源：自动化详情。立即执行，不创建或启用定时自动化，也不修改流程模板；每轮仍经过安全校验与确认。": "Source: Automation details. Runs immediately without creating or enabling a scheduled automation or modifying the workflow template; each round still goes through safety checks and confirmation."
+  "来源：自动化详情。立即执行，不创建或启用定时自动化，也不修改流程模板；每轮仍经过安全校验与确认。": "Source: Automation details. Runs immediately without creating or enabling a scheduled automation or modifying the workflow template; each round still goes through safety checks and confirmation.",
+  "通过浏览器或安装包安装（非应用商店）时，Android 13+ 会限制开启无障碍：如果系统无障碍页里 DroidCue 的开关是灰色或提示「受限设置」，请打开「应用信息」→ 右上角菜单 →「允许受限设置」，再回来开启无障碍。部分机型还需允许「自启动 / 后台运行 / 悬浮窗」。": "When installed from a browser or APK (outside an app store), Android 13+ restricts enabling accessibility: if DroidCue's switch is greyed out or shows “Restricted setting” in system accessibility settings, open “App info” → top-right menu → “Allow restricted settings”, then come back and enable accessibility. Some devices also need “Auto-launch / Background activity / Display over other apps”.",
+  "打开应用信息": "Open app info"
  },
  "templates": {
   "定时触发 · {}": "Scheduled trigger · {}",

@@ -248,6 +248,28 @@ fun SettingsScreen(
                 }
             }
 
+            if (!accessibilityReady) {
+                Spacer(Modifier.height(10.dp))
+                NoticeCard(
+                    tone = PillTone.WARN,
+                    text = "通过浏览器或安装包安装（非应用商店）时，Android 13+ 会限制开启无障碍：如果系统无障碍页里 DroidCue 的开关是灰色或提示「受限设置」，请打开「应用信息」→ 右上角菜单 →「允许受限设置」，再回来开启无障碍。部分机型还需允许「自启动 / 后台运行 / 悬浮窗」。",
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    "打开应用信息",
+                    onClick = {
+                        openSettings(
+                            context,
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            ),
+                        )
+                    },
+                    height = 36.dp,
+                )
+            }
+
             Spacer(Modifier.height(20.dp))
             PanelTitle("语音与实时指令", "离线双级识别优先；终止指令在本地识别，不经过模型", modifier = anchor("voice"))
             SectionCard {
@@ -1557,7 +1579,7 @@ private fun CheckRow(title: String, subtitle: String, ok: Boolean, action: (() -
         } else if (action != null) {
             TextAction("查看", onClick = action)
         } else {
-            Pill("可用", PillTone.SUCCESS)
+            Pill(if (ok) "可用" else "待处理", if (ok) PillTone.SUCCESS else PillTone.WARN)
         }
     }
 }

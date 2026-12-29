@@ -1,5 +1,8 @@
 package dev.droidcue.app.ui
 
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,12 +28,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +72,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -83,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.SecureFlagPolicy
 import dev.droidcue.app.R
 import dev.droidcue.app.data.TaskStatus
@@ -516,24 +522,32 @@ fun DcBottomSheet(
             securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
         ),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val maxSheetHeight = maxHeight * 0.9f
+        // Compose measures dialog windows as WRAP_CONTENT. Some ROMs hand back a frame offset
+        // below the status bar or taller than the display, which pushes a bottom-aligned sheet
+        // half off-screen. Pin the window to the full display and position the sheet inside the
+        // window's safe-drawing insets instead of trusting the dialog window bounds.
+        PinDialogWindowFullscreen()
+        Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color(0x99101C1E))
                     .clickable(onClick = onDismiss)
             )
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .heightIn(max = maxSheetHeight)
-                    .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                    .background(DroidCueColors.card)
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
+                val maxSheetHeight = maxHeight * 0.9f
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(max = maxSheetHeight)
+                        .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                        .background(DroidCueColors.card),
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -598,6 +612,28 @@ fun DcBottomSheet(
                         footer()
                     }
                 }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pins the host dialog window to the full display (top-start anchored). Compose sizes dialog
+ * windows as WRAP_CONTENT, and some ROMs place that frame below the status bar or taller than
+ * the display, pushing bottom-aligned dialogs partly off-screen. Full-screen dialog content
+ * should call this and position itself against the window's own inset bounds.
+ */
+@Composable
+fun PinDialogWindowFullscreen() {
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    SideEffect {
+        dialogWindow?.let { window ->
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            window.attributes = window.attributes.apply {
+                gravity = Gravity.TOP or Gravity.START
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
     }

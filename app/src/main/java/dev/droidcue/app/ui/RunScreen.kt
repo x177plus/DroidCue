@@ -533,6 +533,7 @@ fun ConfirmationDialog(vm: AppViewModel) {
             securePolicy = SecureFlagPolicy.SecureOn,
         ),
     ) {
+        PinDialogWindowFullscreen()
         Box(
             modifier = Modifier
                 .fillMaxSize()

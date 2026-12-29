@@ -482,6 +482,31 @@ fun AppRoot(vm: AppViewModel) {
         kicker = "使用前先了解",
         title = "DroidCue 怎么工作",
         showClose = false,
+        footer = {
+            SheetButtonsRow(
+                left = { mod ->
+                    SecondaryButton(
+                        "先看自检",
+                        onClick = {
+                            showOnboarding = false
+                            container.settingsStore.update { it.copy(onboardingSeen = true) }
+                            tab = "settings"
+                        },
+                        modifier = mod,
+                    )
+                },
+                right = { mod ->
+                    PrimaryButton(
+                        "开始使用",
+                        onClick = {
+                            showOnboarding = false
+                            container.settingsStore.update { it.copy(onboardingSeen = true) }
+                        },
+                        modifier = mod,
+                    )
+                },
+            )
+        },
     ) {
         NoticeCard(
             text = "DroidCue 通过 Android 无障碍服务读取当前界面并执行点击、滑动、输入；需要你手动开启无障碍、悬浮窗、通知（实时指令还需麦克风）。不 Root、不 Hook、不绕过系统锁屏安全机制。",
@@ -501,30 +526,6 @@ fun AppRoot(vm: AppViewModel) {
         NoticeCard(
             text = "请只用于你自己的设备和账号，不要用于批量养号、刷量或抢购等违规场景。你可以在运行页、实时指令页、通知栏或悬浮控制条上随时终止操作。",
             tone = PillTone.WARN,
-        )
-        Spacer(Modifier.height(16.dp))
-        SheetButtonsRow(
-            left = { mod ->
-                SecondaryButton(
-                    "先看自检",
-                    onClick = {
-                        showOnboarding = false
-                        container.settingsStore.update { it.copy(onboardingSeen = true) }
-                        tab = "settings"
-                    },
-                    modifier = mod,
-                )
-            },
-            right = { mod ->
-                PrimaryButton(
-                    "开始使用",
-                    onClick = {
-                        showOnboarding = false
-                        container.settingsStore.update { it.copy(onboardingSeen = true) }
-                    },
-                    modifier = mod,
-                )
-            },
         )
     }
 

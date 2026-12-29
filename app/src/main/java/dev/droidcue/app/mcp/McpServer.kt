@@ -231,7 +231,7 @@ class McpServer(
                     }
                     putJsonObject("serverInfo") {
                         put("name", "droidcue")
-                        put("version", "0.0.1")
+                        put("version", "0.0.2")
                     }
                     put("instructions", "DroidCue controls this Android phone through task-level tools. Tasks are asynchronous: run_task returns a task_id, poll get_task, stop with stop_task. Confirmations must be completed by the user on the phone (buttons/voice) or the paired web console (text/voice); MCP cannot approve them. WeChat (com.tencent.mm) is hard-protected.")
                 }
