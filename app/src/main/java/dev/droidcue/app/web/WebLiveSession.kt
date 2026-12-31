@@ -1,5 +1,9 @@
 package dev.droidcue.app.web
 
+import dev.droidcue.app.context.ContextIdleResult
+import dev.droidcue.app.context.ContextInstructionResolver
+import dev.droidcue.app.context.ContextRouteDecision
+import dev.droidcue.app.context.ContextRouteKind
 import dev.droidcue.app.data.TaskSource
 import dev.droidcue.app.data.VoiceLine
 import dev.droidcue.app.data.newId
@@ -76,9 +80,10 @@ class WebLiveSession(
     private val liveSessionTracker: LiveSessionTracker? = null,
     private val realtimeActive: () -> Boolean = { false },
     private val liveReservation: LiveSessionReservation = LiveSessionReservation(),
+    private val contextResolver: ContextInstructionResolver? = null,
 ) {
     private val liveAdmission = LiveSessionAdmission(liveReservation)
-    private val liveRouter = LiveInstructionRouter(taskEngine, classifier)
+    private val liveRouter = LiveInstructionRouter(taskEngine, classifier, contextResolver)
     private val lock = Any()
     private val submitLock = Any()
     @Volatile
@@ -213,6 +218,14 @@ class WebLiveSession(
     /** H17-06/N-01: lock-free validation; safe inside TaskEngine's dataWriteLock/instance locks. */
     private fun bindingCurrent(binding: WebLiveConnectionBinding): Boolean =
         bindingMatchesLockFree(binding) && binding.dataEpoch == taskEngine.currentDataEpoch()
+
+    /** True only when the paused active task is owned by this web-live session. */
+    private fun webPausedTask(binding: WebLiveConnectionBinding): Boolean {
+        if (!taskEngine.isTaskPaused()) return false
+        val active = taskEngine.current.value ?: return false
+        return active.isActive && active.source == TaskSource.WEB &&
+            binding.sessionId != null && active.sessionId == binding.sessionId
+    }
 
     fun stop(): LiveStopResult {
         val leaseToRelease: LiveSessionReservation.Lease?
@@ -429,12 +442,19 @@ class WebLiveSession(
             utteranceCaptured = false
             pending = confirmationManager?.hasPending() == true
         }
-        // Stop phrases are independent of confirmation binding and take precedence even when no
-        // instance was captured (H20/M14).
-        if (VoiceCommandRouter.matchStop(trimmed, isFinal = true)) {
+        // Stop/pause phrases are independent of confirmation binding and take precedence even
+        // when no instance was captured (H20/M14).
+        if (VoiceCommandRouter.matchCancel(trimmed, isFinal = true) ||
+            VoiceCommandRouter.matchPause(trimmed, isFinal = true)
+        ) {
             return submitText(trimmed, confirmInstanceId = null, binding = requestBinding)
         }
         if (pending && captured == null) {
+            // A paused web-live task may be resumed while its confirmation dialog is pending;
+            // resume is task control, not a confirmation answer, so it needs no instance id.
+            if (webPausedTask(requestBinding) && VoiceCommandRouter.matchResume(trimmed, isFinal = true)) {
+                return submitText(trimmed, confirmInstanceId = null, binding = requestBinding)
+            }
             return LiveSubmitResult("rejected", "确认已变化，请刷新后重试")
         }
         return submitText(trimmed, confirmInstanceId = captured, binding = requestBinding)
@@ -455,7 +475,8 @@ class WebLiveSession(
         }
         if (!bindingCurrent(requestBinding)) return LiveSubmitResult("rejected", "实时指令已结束")
         val cm = confirmationManager
-        when (val pre = WebLiveTextPolicy.preRoute(trimmed, cm?.hasPending() == true, confirmInstanceId)) {
+        val webPaused = webPausedTask(requestBinding)
+        when (val pre = WebLiveTextPolicy.preRoute(trimmed, cm?.hasPending() == true, confirmInstanceId, webPaused)) {
             WebLiveTextPreRoute.StopCommand -> {
                 // M18-03: stop phrases freeze the session identity/sessionId at entry and only
                 // target the exact task owned by this live session (never a non-live/newer task).
@@ -507,6 +528,54 @@ class WebLiveSession(
                         },
                     )
                 }
+            }
+            WebLiveTextPreRoute.PauseCommand -> {
+                val targetTask = synchronized(lock) {
+                    if (!bindingMatchesLocked(requestBinding)) {
+                        return LiveSubmitResult("rejected", "实时指令已结束")
+                    }
+                    taskEngine.current.value?.takeIf {
+                        it.isActive && it.source == TaskSource.WEB &&
+                            requestBinding.sessionId != null &&
+                            it.sessionId == requestBinding.sessionId
+                    }
+                }
+                if (targetTask == null) {
+                    return LiveSubmitResult("rejected", "当前没有正在执行的任务，无法暂停")
+                }
+                if (!taskEngine.pauseActiveTask(targetTask.id, "web_pause")) {
+                    return if (taskEngine.current.value?.let { it.id == targetTask.id && it.workflowId != null } == true) {
+                        LiveSubmitResult("rejected", "自动化运行中，暂不支持暂停；可说「终止操作」取消")
+                    } else {
+                        LiveSubmitResult("rejected", "当前任务已结束，无法暂停")
+                    }
+                }
+                if (!appendLineBound(requestBinding, WebLiveLinePolicy.pauseLine(trimmed))) {
+                    return LiveSubmitResult("rejected", "实时指令已结束")
+                }
+                return LiveSubmitResult("paused", "已暂停 · 可说继续/取消任务", targetTask.id)
+            }
+            WebLiveTextPreRoute.ResumeCommand -> {
+                val targetTask = synchronized(lock) {
+                    if (!bindingMatchesLocked(requestBinding)) {
+                        return LiveSubmitResult("rejected", "实时指令已结束")
+                    }
+                    taskEngine.current.value?.takeIf {
+                        it.isActive && it.source == TaskSource.WEB &&
+                            requestBinding.sessionId != null &&
+                            it.sessionId == requestBinding.sessionId
+                    }
+                }
+                if (targetTask == null || !taskEngine.isTaskPaused(targetTask.id)) {
+                    return LiveSubmitResult("rejected", "当前没有已暂停的任务")
+                }
+                if (!taskEngine.resumePausedTask(targetTask.id, "web_resume")) {
+                    return LiveSubmitResult("rejected", "当前没有已暂停的任务")
+                }
+                if (!appendLineBound(requestBinding, WebLiveLinePolicy.resumeLine(trimmed))) {
+                    return LiveSubmitResult("rejected", "实时指令已结束")
+                }
+                return LiveSubmitResult("resumed", "已继续执行", targetTask.id)
             }
             WebLiveTextPreRoute.WaitingForConfirmation ->
                 return LiveSubmitResult("rejected", "正在等待确认：请说或输入「允许」或「拒绝」")
@@ -567,6 +636,11 @@ class WebLiveSession(
                             voiceLine = VoiceLine(trimmed, "instruction"),
                             sessionId = sessionId,
                             shouldContinue = { liveGuardReason() == null },
+                            canControl = { task ->
+                                task.source == TaskSource.WEB &&
+                                    requestBinding.sessionId != null &&
+                                    task.sessionId == requestBinding.sessionId
+                            },
                         )
                     }
                 }.getOrElse { error ->
@@ -581,10 +655,11 @@ class WebLiveSession(
                         ) {
                             return LiveSubmitResult("rejected", "实时指令已结束")
                         }
-                        val message = if (result.reason == "queued_workflow") {
-                            "已排队，当前自动化结束后执行"
-                        } else {
-                            "已继续当前任务（追加指令）"
+                        val appendLabel = dev.droidcue.app.context.ContextIntentLabels.fromReason(result.reason)
+                        val message = when {
+                            result.reason == "queued_workflow" -> "已排队，当前自动化结束后执行"
+                            appendLabel != null && appendLabel != "继续当前任务" -> "已继续当前任务 · $appendLabel"
+                            else -> "已继续当前任务（追加指令）"
                         }
                         LiveSubmitResult("appended", message)
                     }
@@ -606,13 +681,60 @@ class WebLiveSession(
                         ) {
                             return LiveSubmitResult("rejected", "实时指令已结束")
                         }
-                        LiveSubmitResult("submitted", "已开始执行", result.taskId)
+                        val startedLabel = dev.droidcue.app.context.ContextIntentLabels.fromReason(result.reason)
+                        LiveSubmitResult(
+                            "submitted",
+                            if (startedLabel != null) "已开始执行 · $startedLabel" else "已开始执行",
+                            result.taskId,
+                        )
+                    }
+                    is LiveRouteResult.Paused -> {
+                        if (!appendLineBound(requestBinding, WebLiveLinePolicy.pauseLine(trimmed))) {
+                            return LiveSubmitResult("rejected", "实时指令已结束")
+                        }
+                        LiveSubmitResult("paused", "已暂停 · 可说继续/取消任务", result.taskId)
+                    }
+                    is LiveRouteResult.Resumed -> {
+                        if (!appendLineBound(requestBinding, WebLiveLinePolicy.resumeLine(trimmed))) {
+                            return LiveSubmitResult("rejected", "实时指令已结束")
+                        }
+                        LiveSubmitResult("resumed", "已继续执行", result.taskId)
+                    }
+                    is LiveRouteResult.Stopped -> {
+                        if (!appendLineBound(requestBinding, WebLiveLinePolicy.stopLine(trimmed))) {
+                            return LiveSubmitResult("rejected", "实时指令已结束")
+                        }
+                        LiveSubmitResult(
+                            "stopped",
+                            "已终止当前任务，实时指令仍开启",
+                            result.taskId,
+                            cancelReason = result.cancelReason,
+                        )
                     }
                     is LiveRouteResult.Busy -> LiveSubmitResult("rejected", result.message)
                     is LiveRouteResult.Error -> LiveSubmitResult("rejected", result.message)
                     LiveRouteResult.Cancelled -> LiveSubmitResult("rejected", "实时指令已结束")
                 }
             }
+            val resolved: ContextRouteDecision? = contextResolver?.let { resolver ->
+                when (val sync = resolver.resolveIdleSync(trimmed, sessionId = sessionId)) {
+                    is ContextIdleResult.Decided -> sync.decision
+                    is ContextIdleResult.NeedsClassifier -> runBlocking {
+                        resolver.resolveIdle(
+                            trimmed,
+                            sessionId = sessionId,
+                            shouldContinue = { liveGuardReason() == null },
+                        )
+                    }
+                }
+            }
+            if (!bindingCurrent(requestBinding) || liveGuardReason() != null) {
+                return LiveSubmitResult("rejected", "实时指令已结束")
+            }
+            if (resolved?.kind == ContextRouteKind.REJECTED) {
+                return LiveSubmitResult("rejected", resolved.errorMessage ?: "指令无法执行")
+            }
+            val continuation = resolved?.kind == ContextRouteKind.CONTINUATION
             return when (val submitted = taskEngine.submit(
                 trimmed,
                 TaskSource.WEB,
@@ -621,6 +743,12 @@ class WebLiveSession(
                 frozenEpoch = entryEpoch,
                 startGuard = { liveGuardReason() },
                 liveCommitGuard = { liveGuardReason() },
+                continuedFromTaskId = resolved?.continuedFromTaskId?.takeIf { continuation },
+                contextBlock = resolved?.contextBlock?.takeIf { continuation },
+                contextIntent = resolved?.intent?.name?.takeIf { continuation },
+                resolvedPreviousPackage = resolved?.previousPackage?.takeIf {
+                    resolved.kind == ContextRouteKind.PREVIOUS_APP
+                },
             )) {
                 is SubmitResult.Started -> {
                     if (!appendLineBound(
@@ -630,7 +758,9 @@ class WebLiveSession(
                     ) {
                         return LiveSubmitResult("rejected", "实时指令已结束")
                     }
-                    LiveSubmitResult("submitted", "已开始执行", submitted.taskId)
+                    val label = resolved?.intentLabel?.takeIf { it.isNotBlank() }
+                    val message = if (label != null) "已开始执行 · $label" else "已开始执行"
+                    LiveSubmitResult("submitted", message, submitted.taskId)
                 }
                 is SubmitResult.Busy -> LiveSubmitResult("rejected", "手机正在执行其他任务，暂时无法开始新任务")
                 is SubmitResult.Cancelled -> LiveSubmitResult("rejected", submitted.message)
@@ -665,6 +795,8 @@ class WebLiveSession(
 /** Pre-routing decision for web live text/voice finals (stop phrases independent of confirmation). */
 sealed interface WebLiveTextPreRoute {
     data object StopCommand : WebLiveTextPreRoute
+    data object PauseCommand : WebLiveTextPreRoute
+    data object ResumeCommand : WebLiveTextPreRoute
     data object WaitingForConfirmation : WebLiveTextPreRoute
     data object InstanceMissing : WebLiveTextPreRoute
     data class Confirmation(val action: ConfirmationPhraseAction, val instanceId: String) : WebLiveTextPreRoute
@@ -679,18 +811,34 @@ object WebLiveTextPolicy {
      * [WebLiveTextPreRoute.Confirmation] using the echoed instance id. Requests without an instance
      * keep the previous stop/instruction/confirmation behavior.
      */
-    fun preRoute(text: String, hasPending: Boolean, confirmInstanceId: String?): WebLiveTextPreRoute {
+    fun preRoute(
+        text: String,
+        hasPending: Boolean,
+        confirmInstanceId: String?,
+        taskPaused: Boolean = false,
+    ): WebLiveTextPreRoute {
         val trimmed = text.trim()
         val instance = confirmInstanceId?.trim().orEmpty()
         if (instance.isEmpty()) {
-            if (VoiceCommandRouter.matchStop(trimmed, isFinal = true)) return WebLiveTextPreRoute.StopCommand
+            // Cancel/pause are task-control commands independent of any pending confirmation dialog.
+            if (VoiceCommandRouter.matchCancel(trimmed, isFinal = true)) return WebLiveTextPreRoute.StopCommand
+            if (VoiceCommandRouter.matchPause(trimmed, isFinal = true)) return WebLiveTextPreRoute.PauseCommand
+            // A paused task's pure resume word must resume it instead of auto-approving a dialog.
+            if (taskPaused && VoiceCommandRouter.matchResume(trimmed, isFinal = true)) {
+                return WebLiveTextPreRoute.ResumeCommand
+            }
             if (!hasPending) return WebLiveTextPreRoute.Instruction
             val action = ConfirmationPhraseRouter.match(trimmed)
                 ?: return WebLiveTextPreRoute.WaitingForConfirmation
             // Pending confirmation but no instance captured: never adopt the current pending id.
             return WebLiveTextPreRoute.InstanceMissing
         }
-        // Instance-carrying request: confirmation-only route.
+        // A paused task's pure resume word must resume it, never auto-answer a pending confirmation
+        // with the overlapping "继续" approval phrase.
+        if (taskPaused && VoiceCommandRouter.matchResume(trimmed, isFinal = true)) {
+            return WebLiveTextPreRoute.ResumeCommand
+        }
+        // Instance-carrying request: confirmation-only route (H12).
         if (!hasPending) return WebLiveTextPreRoute.InstanceMissing
         val action = ConfirmationPhraseRouter.match(trimmed)
             ?: return WebLiveTextPreRoute.WaitingForConfirmation

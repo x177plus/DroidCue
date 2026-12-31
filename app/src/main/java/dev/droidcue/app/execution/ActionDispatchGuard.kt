@@ -169,6 +169,12 @@ data class ActionDispatchGuard(
      * page (non-null enables structural dispatch verification instead of whole-text hashes).
      */
     val expectedDynamicTokens: Set<String>? = null,
+    /**
+     * Ordinary fast-dispatch target from an unsettled/animated observation: element taps may
+     * re-resolve the same semantic target by its live bounds (unique semantic identity required;
+     * coordinate constraints are rebased to the live rectangle).
+     */
+    val allowMovedTarget: Boolean = false,
     /** B-03: final coordinate landing constraint evaluated after the overlay settle delay. */
     val pointConstraint: PointDispatchConstraint? = null,
     /** B-03: final swipe/scroll touched-target constraint evaluated at the dispatch boundary. */

@@ -17,6 +17,10 @@ import dev.droidcue.app.service.VoiceForegroundService
 import dev.droidcue.app.task.ConfirmationChannel
 import dev.droidcue.app.task.ConfirmationManager
 import dev.droidcue.app.task.ConfirmationPhraseAction
+import dev.droidcue.app.context.ContextIdleResult
+import dev.droidcue.app.context.ContextInstructionResolver
+import dev.droidcue.app.context.ContextRouteDecision
+import dev.droidcue.app.context.ContextRouteKind
 import dev.droidcue.app.task.ConfirmationPhraseRouter
 import dev.droidcue.app.task.ConfirmationRequest
 import dev.droidcue.app.task.LiveInstructionClassifier
@@ -26,6 +30,7 @@ import dev.droidcue.app.task.LiveRouteResult
 import dev.droidcue.app.task.LiveSessionAdmission
 import dev.droidcue.app.task.LiveSessionReservation
 import dev.droidcue.app.task.LiveSessionTracker
+import dev.droidcue.app.task.SubmitResult
 import dev.droidcue.app.task.TaskCancelReceipt
 import dev.droidcue.app.task.TaskCancelStatus
 import dev.droidcue.app.task.TaskEngine
@@ -63,6 +68,8 @@ data class VoiceUiState(
     val cancelState: String? = null,
     val cancelMessage: String? = null,
     val lastCancelReceipt: TaskCancelReceipt? = null,
+    /** True while the overlay inline input has temporarily paused live microphone recognition. */
+    val typingPaused: Boolean = false,
 )
 
 /**
@@ -143,9 +150,10 @@ class VoiceManager(
     liveClassifier: LiveInstructionClassifier? = null,
     private val liveSessionTracker: LiveSessionTracker? = null,
     private val liveReservation: LiveSessionReservation = LiveSessionReservation(),
+    private val contextResolver: ContextInstructionResolver? = null,
 ) {
     private val liveAdmission = LiveSessionAdmission(liveReservation)
-    private val liveRouter = LiveInstructionRouter(taskEngine, liveClassifier)
+    private val liveRouter = LiveInstructionRouter(taskEngine, liveClassifier, contextResolver)
     /** Start-time confirmation bindings for CONFIRM and LIVE voice answers (B4). */
     private val confirmationBinding = VoiceConfirmationBinding()
     private var liveLease: LiveSessionReservation.Lease? = null
@@ -171,6 +179,8 @@ class VoiceManager(
     private var utteranceCancelling = false
     @Volatile
     private var liveSessionActive = false
+    @Volatile
+    private var liveInputPaused = false
     /** M17-05 test hook: runs inside notification stop before live teardown/cancel. */
     @Volatile
     internal var beforeStopLiveByNotificationHook: (() -> Unit)? = null
@@ -407,6 +417,7 @@ class VoiceManager(
         lines.clear()
         liveSessionToken++
         liveSessionActive = true
+        liveInputPaused = false
         confirmationBinding.clearLive()
         stopping = false
         utteranceCancelling = false
@@ -432,6 +443,51 @@ class VoiceManager(
     /** UI close button and VoiceForegroundService ACTION_STOP: exiting live voice also cancels the live voice task. */
     fun stopLiveByUser(): RecordedSegment? = stopLive("voice_exit", cancelTask = true)
 
+    /** Injects a typed command from the floating overlay as a final live utterance. */
+    fun submitTypedLiveText(text: String): Boolean {
+        if (_state.value.mode != VoiceMode.LIVE) return false
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        liveInputPaused = false
+        _state.value = _state.value.copy(typingPaused = false)
+        handleFinal(trimmed)
+        return true
+    }
+
+    /** Stops microphone recognition while the user types in the floating bar. */
+    fun pauseLiveInputForTyping(): Boolean {
+        if (_state.value.mode != VoiceMode.LIVE || !liveSessionActive) return false
+        if (liveInputPaused) return true
+        liveInputPaused = true
+        sessionGeneration++
+        restartJob?.cancel()
+        restartJob = null
+        runCatching { engine?.stop() }
+        releaseEngine()
+        confirmationBinding.clearLive()
+        _state.value = _state.value.copy(listening = false, partial = "", typingPaused = true)
+        VoiceForegroundService.update(appContext, "语音已暂停 · 正在输入指令")
+        return true
+    }
+
+    fun resumeLiveInputAfterTyping() {
+        if (!liveInputPaused) return
+        liveInputPaused = false
+        if (_state.value.typingPaused) {
+            _state.value = _state.value.copy(typingPaused = false)
+        }
+        if (liveSessionActive && _state.value.mode == VoiceMode.LIVE && !stopping) {
+            VoiceForegroundService.update(appContext, liveStatusLabel())
+            restartJob?.cancel()
+            restartJob = scope.launch {
+                delay(120)
+                if (liveSessionActive && !liveInputPaused && !stopping && _state.value.mode == VoiceMode.LIVE) {
+                    startListeningInternal(live = true)
+                }
+            }
+        }
+    }
+
     /**
      * H14-03 residual: clear-all-data drops old-generation live/dictation transcript and UI state,
      * releases the microphone/foreground service and invalidates late engine callbacks without
@@ -443,6 +499,7 @@ class VoiceManager(
         sessionGeneration++
         liveSessionToken++
         liveSessionActive = false
+        liveInputPaused = false
         stopping = true
         utteranceCancelling = false
         confirmationBinding.clearLive()
@@ -475,6 +532,7 @@ class VoiceManager(
 
     private fun stopLive(reason: String, cancelTask: Boolean): RecordedSegment? {
         if (_state.value.mode != VoiceMode.LIVE && !liveSessionActive) return null
+        liveInputPaused = false
         // M18-03: freeze the voice-owned target before teardown; never re-select a successor later.
         val frozenVoiceTaskId = if (cancelTask) {
             taskEngine.current.value
@@ -485,6 +543,8 @@ class VoiceManager(
         }
         liveSessionToken++
         liveSessionActive = false
+        liveInputPaused = false
+        _state.value = _state.value.copy(typingPaused = false)
         confirmationBinding.clearLive()
         cancelLiveDecisionJobs()
         releaseLiveLease()
@@ -700,7 +760,12 @@ class VoiceManager(
 
     private fun liveStatusLabel(): String {
         val active = taskEngine.current.value
-        return if (active != null && active.isActive) "正在执行" else if (_state.value.ended) "已终止 · 可继续说新指令" else "正在聆听"
+        return when {
+            active != null && active.isActive && active.paused -> TaskEngine.PAUSED_PROGRESS
+            active != null && active.isActive -> "正在执行"
+            _state.value.ended -> "已终止 · 可继续说新指令"
+            else -> "正在聆听"
+        }
     }
 
     private fun scheduleLiveRestart(delayMs: Long = 260) {
@@ -725,6 +790,7 @@ class VoiceManager(
     private fun handleListening(listening: Boolean) {
         val mode = _state.value.mode
         if (mode == VoiceMode.IDLE) return
+        if (mode == VoiceMode.LIVE && liveInputPaused) return
         if (mode == VoiceMode.CONFIRM) {
             _state.value = _state.value.copy(listening = listening, confirmationListening = listening)
             return
@@ -742,7 +808,7 @@ class VoiceManager(
 
     /** Real utterance start boundary: capture the pending confirmation once per utterance. */
     private fun handleSpeechStart() {
-        if (_state.value.mode != VoiceMode.LIVE || !liveSessionActive) return
+        if (_state.value.mode != VoiceMode.LIVE || !liveSessionActive || liveInputPaused) return
         confirmationBinding.beginLiveUtterance(
             VoiceConfirmationBinding.of(confirmationManager?.pending?.value),
         )
@@ -794,6 +860,7 @@ class VoiceManager(
 
     private fun handlePartial(text: String) {
         if (_state.value.mode == VoiceMode.IDLE) return
+        if (_state.value.mode == VoiceMode.LIVE && liveInputPaused) return
         if (utteranceCancelling) {
             if (text.isEmpty()) {
                 utteranceCancelling = false
@@ -817,7 +884,7 @@ class VoiceManager(
                     VoiceConfirmationBinding.of(confirmationManager?.pending?.value),
                 )
             }
-            if (VoiceCommandRouter.matchStop(text, isFinal = false)) {
+            if (VoiceCommandRouter.matchCancel(text, isFinal = false)) {
                 triggerStopCommand(text)
                 return
             }
@@ -839,6 +906,7 @@ class VoiceManager(
     }
 
     internal fun handleFinal(text: String) {
+        if (_state.value.mode == VoiceMode.LIVE && liveInputPaused) return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
             when (_state.value.mode) {
@@ -924,56 +992,111 @@ class VoiceManager(
                 if (captured != null && (cm == null || !cm.hasPending())) {
                     // H12: an utterance bound to a confirmation instance must never fall through
                     // into ordinary instruction handling after that confirmation disappeared.
-                    if (VoiceCommandRouter.matchStop(trimmed, isFinal = true)) {
-                        triggerStopCommand(trimmed)
-                    } else {
-                        _state.value = _state.value.copy(
-                            partial = "",
-                            statusLabel = "确认已变化，未执行；请重新说「允许」或「拒绝」",
-                            lines = snapshotLines(),
-                            listening = false,
-                        )
-                        scheduleLiveRestart()
+                    when {
+                        VoiceCommandRouter.matchCancel(trimmed, isFinal = true) -> triggerStopCommand(trimmed)
+                        VoiceCommandRouter.matchPause(trimmed, isFinal = true) -> {
+                            if (!pauseActiveForVoice(trimmed, pendingConfirmation = true)) {
+                                _state.value = _state.value.copy(
+                                    partial = "",
+                                    statusLabel = "确认已变化，未执行；请重新说「允许」或「拒绝」",
+                                    lines = snapshotLines(),
+                                    listening = false,
+                                )
+                                scheduleLiveRestart()
+                            }
+                        }
+                        else -> {
+                            _state.value = _state.value.copy(
+                                partial = "",
+                                statusLabel = "确认已变化，未执行；请重新说「允许」或「拒绝」",
+                                lines = snapshotLines(),
+                                listening = false,
+                            )
+                            scheduleLiveRestart()
+                        }
                     }
                     return
                 }
                 if (cm != null && cm.hasPending()) {
-                    if (VoiceCommandRouter.matchStop(trimmed, isFinal = true)) {
-                        triggerStopCommand(trimmed)
-                    } else {
-                        val action = ConfirmationPhraseRouter.match(trimmed)
-                        val instanceId = captured?.instanceId
-                        val requestId = captured?.requestId
-                        val sessionId = captured?.sessionId
-                        val status = when (action) {
-                            ConfirmationPhraseAction.APPROVE -> {
-                                if (cm.approve(ConfirmationChannel.PHONE_VOICE, instanceId, requestId, sessionId)) {
-                                    "已语音允许确认"
-                                } else {
-                                    "确认已变化，未执行；请重新说「允许」或「拒绝」"
-                                }
+                    when (VoiceCommandRouter.classify(trimmed, isFinal = true)) {
+                        VoiceCommandRouter.ControlCommand.CANCEL -> triggerStopCommand(trimmed)
+                        VoiceCommandRouter.ControlCommand.PAUSE -> {
+                            if (!pauseActiveForVoice(trimmed, pendingConfirmation = true)) {
+                                _state.value = _state.value.copy(
+                                    partial = "",
+                                    statusLabel = "当前没有可暂停的任务",
+                                    lines = snapshotLines(),
+                                    listening = false,
+                                )
+                                scheduleLiveRestart()
                             }
-                            ConfirmationPhraseAction.DENY -> {
-                                if (cm.deny(ConfirmationChannel.PHONE_VOICE, instanceId, requestId, sessionId)) {
-                                    "已语音拒绝确认"
-                                } else {
-                                    "确认已变化；请重新说「允许」或「拒绝」"
-                                }
-                            }
-                            null -> "等待确认：说「允许」或「拒绝」"
                         }
+                        VoiceCommandRouter.ControlCommand.RESUME -> {
+                            val active = taskEngine.current.value
+                            if (active != null && active.isActive && active.paused) {
+                                // Paused + "继续" resumes the task; it must NOT auto-approve the dialog.
+                                if (!resumeActiveForVoice(trimmed, pendingConfirmation = true)) {
+                                    _state.value = _state.value.copy(
+                                        partial = "",
+                                        statusLabel = "恢复失败，请再试一次",
+                                        lines = snapshotLines(),
+                                        listening = false,
+                                    )
+                                    scheduleLiveRestart()
+                                }
+                            } else {
+                                resolveLiveConfirmationPhrase(cm, trimmed, captured)
+                            }
+                        }
+                        VoiceCommandRouter.ControlCommand.NONE ->
+                            resolveLiveConfirmationPhrase(cm, trimmed, captured)
+                    }
+                    return
+                }
+                val control = VoiceCommandRouter.classify(trimmed, isFinal = true)
+                if (control == VoiceCommandRouter.ControlCommand.CANCEL) {
+                    triggerStopCommand(trimmed)
+                } else if (control == VoiceCommandRouter.ControlCommand.PAUSE &&
+                    taskEngine.current.value?.takeIf { it.isActive } == null
+                ) {
+                    // Pause word without an active task: acknowledge and never start a "暂停" task.
+                    _state.value = _state.value.copy(
+                        partial = "",
+                        statusLabel = "当前没有正在执行的任务，无需暂停",
+                        error = null,
+                        lines = snapshotLines(),
+                        listening = false,
+                    )
+                    scheduleLiveRestart()
+                    return
+                } else if (control == VoiceCommandRouter.ControlCommand.PAUSE) {
+                    // Pause synchronously BEFORE the live decision mutex: a blocked classifier or
+                    // in-flight routeActive can never dispatch further actions after "停下/等等".
+                    if (!pauseActiveForVoice(trimmed)) {
                         _state.value = _state.value.copy(
                             partial = "",
-                            statusLabel = status,
-                            lines = snapshotLines(),
                             listening = false,
+                            statusLabel = "当前任务已结束，无法暂停",
+                            error = null,
+                            lines = snapshotLines(),
                         )
                         scheduleLiveRestart()
                     }
                     return
-                }
-                if (VoiceCommandRouter.matchStop(trimmed, isFinal = true)) {
-                    triggerStopCommand(trimmed)
+                } else if (control == VoiceCommandRouter.ControlCommand.RESUME &&
+                    taskEngine.current.value?.let { it.isActive && it.paused } == true
+                ) {
+                    if (!resumeActiveForVoice(trimmed)) {
+                        _state.value = _state.value.copy(
+                            partial = "",
+                            listening = false,
+                            statusLabel = "恢复失败，请再试一次",
+                            error = null,
+                            lines = snapshotLines(),
+                        )
+                        scheduleLiveRestart()
+                    }
+                    return
                 } else {
                     val active = taskEngine.current.value
                     if (active != null && active.isActive) {
@@ -1025,11 +1148,13 @@ class VoiceManager(
                                                 lines[lineIndex] = lines[lineIndex].copy(kind = "append")
                                             }
                                         }
+                                        val appendLabel = dev.droidcue.app.context.ContextIntentLabels.fromReason(result.reason)
+                                            ?: "继续当前任务"
                                         _state.value = _state.value.copy(
                                             statusLabel = if (result.reason == "queued_workflow") {
                                                 "已排队 · 自动化结束后执行"
                                             } else {
-                                                "正在执行 · 继续当前任务"
+                                                "正在执行 · $appendLabel"
                                             },
                                             error = null,
                                             lines = snapshotLines(),
@@ -1051,6 +1176,39 @@ class VoiceManager(
                                         )
                                     }
                                     is LiveRouteResult.Started -> {
+                                        val startedLabel = dev.droidcue.app.context.ContextIntentLabels.fromReason(result.reason)
+                                        _state.value = _state.value.copy(
+                                            statusLabel = if (startedLabel != null) "正在执行 · $startedLabel" else "正在执行",
+                                            error = null,
+                                            lines = snapshotLines(),
+                                            cancelState = null,
+                                            cancelMessage = null,
+                                            lastCancelReceipt = null,
+                                            ended = false,
+                                        )
+                                    }
+                                    is LiveRouteResult.Paused -> {
+                                        synchronized(lines) {
+                                            if (lineIndex in lines.indices) {
+                                                lines[lineIndex] = lines[lineIndex].copy(kind = "pause")
+                                            }
+                                        }
+                                        _state.value = _state.value.copy(
+                                            statusLabel = TaskEngine.PAUSED_PROGRESS,
+                                            error = null,
+                                            lines = snapshotLines(),
+                                            cancelState = null,
+                                            cancelMessage = null,
+                                            lastCancelReceipt = null,
+                                            ended = false,
+                                        )
+                                    }
+                                    is LiveRouteResult.Resumed -> {
+                                        synchronized(lines) {
+                                            if (lineIndex in lines.indices) {
+                                                lines[lineIndex] = lines[lineIndex].copy(kind = "resume")
+                                            }
+                                        }
                                         _state.value = _state.value.copy(
                                             statusLabel = "正在执行",
                                             error = null,
@@ -1059,6 +1217,19 @@ class VoiceManager(
                                             cancelMessage = null,
                                             lastCancelReceipt = null,
                                             ended = false,
+                                        )
+                                    }
+                                    is LiveRouteResult.Stopped -> {
+                                        synchronized(lines) {
+                                            if (lineIndex in lines.indices) {
+                                                lines[lineIndex] = lines[lineIndex].copy(kind = "stop")
+                                            }
+                                        }
+                                        _state.value = _state.value.copy(
+                                            statusLabel = "已终止 · 可继续说新指令",
+                                            error = null,
+                                            lines = snapshotLines(),
+                                            ended = true,
                                         )
                                     }
                                     is LiveRouteResult.Busy -> {
@@ -1091,57 +1262,228 @@ class VoiceManager(
                         entryEpoch != taskEngine.currentDataEpoch() -> "data_cleared"
                         else -> null
                     }
-                    val submit = taskEngine.submitVoice(
-                        trimmed,
-                        sessionId = liveSessionTracker?.currentSessionId(),
-                        frozenEpoch = entryEpoch,
-                        startGuard = { liveGuardReason() },
-                        liveCommitGuard = { liveGuardReason() },
-                    )
-                    if (submit is dev.droidcue.app.task.SubmitResult.Cancelled) {
-                        _state.value = _state.value.copy(
-                            partial = "",
-                            error = submit.message,
-                            lines = snapshotLines(),
-                            listening = false,
-                        )
-                    } else if (submit is dev.droidcue.app.task.SubmitResult.Busy) {
-                        _state.value = _state.value.copy(
-                            partial = "",
-                            error = "手机正在执行其他任务，暂时无法开始新任务",
-                            lines = snapshotLines(),
-                            listening = false,
-                        )
-                    } else if (submit is dev.droidcue.app.task.SubmitResult.PersistenceUnavailable) {
-                        _state.value = _state.value.copy(
-                            partial = "",
-                            error = submit.message,
-                            lines = snapshotLines(),
-                            listening = false,
-                        )
-                    } else if (submit is dev.droidcue.app.task.SubmitResult.Error) {
-                        _state.value = _state.value.copy(
-                            partial = "",
-                            error = submit.message,
-                            lines = snapshotLines(),
-                            listening = false,
-                        )
-                    } else {
+                    val resolver = contextResolver
+                    val liveSessionId = liveSessionTracker?.currentSessionId()
+                    val syncResolution = resolver?.resolveIdleSync(trimmed, sessionId = liveSessionId)
+                    if (syncResolution is ContextIdleResult.NeedsClassifier && resolver != null) {
+                        // T3 ambiguous follow-up with valid context: one tiny classifier call guarded by
+                        // the same live-session token/data-epoch guards as active live decisions.
                         _state.value = _state.value.copy(
                             partial = "",
                             ended = false,
-                            statusLabel = "正在执行",
+                            statusLabel = "正在判断指令…",
+                            error = null,
                             lines = snapshotLines(),
                             listening = false,
-                            cancelState = null,
-                            cancelMessage = null,
-                            lastCancelReceipt = null,
                         )
+                        scheduleLiveRestart()
+                        trackLiveDecisionJob {
+                            liveDecisionMutex.withLock {
+                                if (liveGuardReason() != null) return@withLock
+                                val decision = runCatching {
+                                    resolver.resolveIdle(
+                                        trimmed,
+                                        sessionId = liveSessionId,
+                                        shouldContinue = { liveGuardReason() == null },
+                                    )
+                                }.getOrNull()
+                                if (liveGuardReason() != null) return@withLock
+                                if (decision == null) return@withLock
+                                if (decision.kind == ContextRouteKind.REJECTED) {
+                                    _state.value = _state.value.copy(
+                                        partial = "",
+                                        error = decision.errorMessage ?: "指令无法执行",
+                                        statusLabel = "",
+                                        lines = snapshotLines(),
+                                        listening = false,
+                                    )
+                                    return@withLock
+                                }
+                                val submit = taskEngine.submitVoice(
+                                    trimmed,
+                                    sessionId = liveSessionId,
+                                    frozenEpoch = entryEpoch,
+                                    startGuard = { liveGuardReason() },
+                                    liveCommitGuard = { liveGuardReason() },
+                                    continuedFromTaskId = decision.continuedFromTaskId.takeIf {
+                                        decision.kind == ContextRouteKind.CONTINUATION
+                                    },
+                                    contextBlock = decision.contextBlock.takeIf {
+                                        decision.kind == ContextRouteKind.CONTINUATION
+                                    },
+                                    contextIntent = decision.intent?.name.takeIf {
+                                        decision.kind == ContextRouteKind.CONTINUATION
+                                    },
+                                    resolvedPreviousPackage = decision.previousPackage.takeIf {
+                                        decision.kind == ContextRouteKind.PREVIOUS_APP
+                                    },
+                                )
+                                applyVoiceSubmitResult(submit, startedLabel = decisionStartedLabel(decision))
+                            }
+                        }
+                        return
                     }
+                    val decision = (syncResolution as? ContextIdleResult.Decided)?.decision
+                    if (decision?.kind == ContextRouteKind.REJECTED) {
+                        _state.value = _state.value.copy(
+                            partial = "",
+                            error = decision.errorMessage ?: "指令无法执行",
+                            lines = snapshotLines(),
+                            listening = false,
+                        )
+                        scheduleLiveRestart()
+                        return
+                    }
+                    val continuation = decision?.kind == ContextRouteKind.CONTINUATION
+                    val submit = taskEngine.submitVoice(
+                        trimmed,
+                        sessionId = liveSessionId,
+                        frozenEpoch = entryEpoch,
+                        startGuard = { liveGuardReason() },
+                        liveCommitGuard = { liveGuardReason() },
+                        continuedFromTaskId = decision?.continuedFromTaskId?.takeIf { continuation },
+                        contextBlock = decision?.contextBlock?.takeIf { continuation },
+                        contextIntent = decision?.intent?.name?.takeIf { continuation },
+                        resolvedPreviousPackage = decision?.previousPackage?.takeIf {
+                            decision.kind == ContextRouteKind.PREVIOUS_APP
+                        },
+                    )
+                    applyVoiceSubmitResult(submit, startedLabel = decisionStartedLabel(decision))
                     scheduleLiveRestart()
                 }
             }
             VoiceMode.IDLE -> Unit
+        }
+    }
+
+    /** Resolves an allow/deny/none confirmation phrase against the exact captured request. */
+    private fun resolveLiveConfirmationPhrase(
+        cm: ConfirmationManager,
+        trimmed: String,
+        captured: VoiceConfirmationBinding.Binding?,
+    ) {
+        val action = ConfirmationPhraseRouter.match(trimmed)
+        val instanceId = captured?.instanceId
+        val requestId = captured?.requestId
+        val sessionId = captured?.sessionId
+        val status = when (action) {
+            ConfirmationPhraseAction.APPROVE -> {
+                if (cm.approve(ConfirmationChannel.PHONE_VOICE, instanceId, requestId, sessionId)) {
+                    "已语音允许确认"
+                } else {
+                    "确认已变化，未执行；请重新说「允许」或「拒绝」"
+                }
+            }
+            ConfirmationPhraseAction.DENY -> {
+                if (cm.deny(ConfirmationChannel.PHONE_VOICE, instanceId, requestId, sessionId)) {
+                    "已语音拒绝确认"
+                } else {
+                    "确认已变化；请重新说「允许」或「拒绝」"
+                }
+            }
+            null -> "等待确认：说「允许」或「拒绝」"
+        }
+        _state.value = _state.value.copy(
+            partial = "",
+            statusLabel = status,
+            lines = snapshotLines(),
+            listening = false,
+        )
+        scheduleLiveRestart()
+    }
+
+    /**
+     * Pauses the active task from a voice pause word. The pending confirmation dialog (if any) is
+     * left untouched; resume continues waiting on the original confirmation flow.
+     */
+    private fun pauseActiveForVoice(text: String, pendingConfirmation: Boolean = false): Boolean {
+        val active = taskEngine.current.value?.takeIf { it.isActive } ?: return false
+        if (active.workflowId != null) {
+            _state.value = _state.value.copy(
+                partial = "",
+                listening = false,
+                error = "自动化运行中，暂不支持暂停；可说「终止操作」取消",
+                lines = snapshotLines(),
+            )
+            scheduleLiveRestart()
+            return true
+        }
+        if (!taskEngine.pauseActiveTask(active.id, "voice_pause")) return false
+        synchronized(lines) { lines += VoiceLine(text, "pause") }
+        _state.value = _state.value.copy(
+            partial = "",
+            listening = false,
+            ended = false,
+            statusLabel = if (pendingConfirmation) {
+                "已暂停 · 等待确认（说「继续」恢复）"
+            } else {
+                TaskEngine.PAUSED_PROGRESS
+            },
+            error = null,
+            lines = snapshotLines(),
+        )
+        scheduleLiveRestart()
+        return true
+    }
+
+    /** Resumes the paused active task (same taskId) from a pure resume word. */
+    private fun resumeActiveForVoice(text: String, pendingConfirmation: Boolean = false): Boolean {
+        val active = taskEngine.current.value?.takeIf { it.isActive } ?: return false
+        if (!taskEngine.resumePausedTask(active.id, "voice_resume")) return false
+        synchronized(lines) { lines += VoiceLine(text, "resume") }
+        _state.value = _state.value.copy(
+            partial = "",
+            listening = false,
+            ended = false,
+            statusLabel = if (pendingConfirmation) "正在执行 · 等待确认" else "正在执行",
+            error = null,
+            lines = snapshotLines(),
+        )
+        scheduleLiveRestart()
+        return true
+    }
+
+    private fun decisionStartedLabel(decision: ContextRouteDecision?): String {
+        val label = decision?.intentLabel?.takeIf { it.isNotBlank() } ?: return "正在执行"
+        return "正在执行 · $label"
+    }
+
+    private fun applyVoiceSubmitResult(submit: SubmitResult, startedLabel: String) {
+        when (submit) {
+            is SubmitResult.Cancelled -> _state.value = _state.value.copy(
+                partial = "",
+                error = submit.message,
+                lines = snapshotLines(),
+                listening = false,
+            )
+            is SubmitResult.Busy -> _state.value = _state.value.copy(
+                partial = "",
+                error = "手机正在执行其他任务，暂时无法开始新任务",
+                lines = snapshotLines(),
+                listening = false,
+            )
+            is SubmitResult.PersistenceUnavailable -> _state.value = _state.value.copy(
+                partial = "",
+                error = submit.message,
+                lines = snapshotLines(),
+                listening = false,
+            )
+            is SubmitResult.Error -> _state.value = _state.value.copy(
+                partial = "",
+                error = submit.message,
+                lines = snapshotLines(),
+                listening = false,
+            )
+            is SubmitResult.Started -> _state.value = _state.value.copy(
+                partial = "",
+                ended = false,
+                statusLabel = startedLabel,
+                lines = snapshotLines(),
+                listening = false,
+                cancelState = null,
+                cancelMessage = null,
+                lastCancelReceipt = null,
+            )
         }
     }
 
@@ -1192,6 +1534,8 @@ class VoiceManager(
     private fun stopLiveInternalOnly() {
         liveSessionToken++
         liveSessionActive = false
+        liveInputPaused = false
+        _state.value = _state.value.copy(typingPaused = false)
         confirmationBinding.clearLive()
         cancelLiveDecisionJobs()
         releaseLiveLease()

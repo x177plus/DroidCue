@@ -23,12 +23,15 @@
 
 DroidCue is an "Android phone that listens to you": give it a task by text or voice, and the app uses the Accessibility service to read the current screen and take screenshots, calls the multimodal models you configure to perform screen understanding, decision-making, and tapping/typing/swiping, and asks for your confirmation before critical actions such as sending, paying, or deleting. The phone itself is the execution endpoint, and it also provides an MCP remote task interface, a web console, live sessions (Live), and deterministically replayable automation workflows.
 
+DroidCue is an open-source alternative to [OpenAI Skydive](https://openai.com/index/meet-skydive) for Android: the floating control bar and live-interaction idea are inspired by Skydive, and DroidCue is an independent Android implementation based on Accessibility. It is not affiliated with OpenAI.
+
 > **Experimental / Early-stage software**
 >
 > DroidCue is still experimental. Device vendors, Android versions, app UI changes, model behavior, and accessibility limitations can cause actions to fail, behave unexpectedly, or contain bugs. Please test carefully and avoid unattended high-risk operations. If you run into a problem, please [open an issue](https://github.com/x177plus/DroidCue/issues) with your device model, Android version, DroidCue version, reproduction steps, and any useful logs or screenshots.
 
 > Documentation languages: [简体中文](README.zh-CN.md) · [English](README.md)  
-> Official website: [app.177.plus/DroidCue](https://app.177.plus/DroidCue/)
+> Official website: [app.177.plus/DroidCue](https://app.177.plus/DroidCue/)  
+> Download: [GitHub Releases](https://github.com/x177plus/DroidCue/releases) · [gh-proxy mirror](https://gh-proxy.com/https://github.com/x177plus/DroidCue/releases)
 
 ![DroidCue capabilities: inputs, on-device Agent Core, outcomes and safety boundaries](./assets/diagrams/capabilities.en.png)
 
@@ -43,11 +46,13 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 - Model access: OpenAI-compatible Chat Completions, Anthropic Messages, and Google Gemini; supports image input, SSE streaming output, tool calling, and thinking mode. API keys are encrypted and stored via Android Keystore AES-GCM.
 - Agent Loop: up to 30 steps / 10 minutes; supports sequential execution of multiple tools in a single batch, fresh snapshots within a batch, and `snapshot_stale` handling; ordinary steps succeed on dispatch, only explicit post-verification (`expect`) is validated, and the final step is not re-read; `LoopGuard` intercepts repeated actions, no-UI-change actions, and cyclic patterns.
 - Tool set: `tap`, `long_press`, `type`, `clear_text`, `scroll`, `swipe`, `press_key`, `launch_app` (package name or app display name), `open_url`, `wait_for`, `wait`, `set_toggle`, `repeat`, `overlay_control`, `plan_routes`, `next_route`, `finish`.
-- App launch verification: after `launch_app` or tapping a desktop icon, the foreground app is verified by explicit package name, or by app-label containment when only a display name is given (e.g. "浏览器" matches "华为浏览器"); unnamed requests such as "打开第二个应用" end right after the foreground switch without guessing or looping.
-- Complex instructions: supports sequential compound instructions, planning steps according to on-screen task descriptions/questions, and answering questions in the input box after reading them; check-in tasks without provided steps can open the app by name and try-and-observe within a bounded route budget (up to 3 routes; each route has no fixed step limit, and switching routes is required only after 6 consecutive actions with no new screen progress; globally still constrained by 30 actions / 10 minutes).
+- App launch verification: after `launch_app` or tapping a desktop icon, the foreground app is verified by explicit package name, or by app-label containment when only a display name is given (e.g. "浏览器" matches "华为浏览器"); unnamed requests such as "打开第二个应用" end right after the foreground switch without guessing or looping. Desktop icons use a real coordinate tap first when needed (some OEM launchers report accessibility `ACTION_CLICK` success without actually launching the app).
+- Complex instructions: supports sequential compound instructions, planning steps according to on-screen task descriptions/questions, and answering questions in the input box after reading them; check-in tasks without provided steps can open the app by name and try-and-observe with a host-recorded **exploration tree** (`plan_routes` gives candidate routes, `next_route` records a dead end and suggests backtracking to the parent screen). There is no fixed route count or stall quota: every screen node keeps its tried actions, repeating the same ineffective action on the same screen is rejected before dispatch (`exploration_edge_repeat`), a screen with too many distinct ineffective actions is closed (`exploration_node_exhausted`), and only when all planned candidates fail does the run end with `route_budget_exhausted`. Global limits remain 30 actions / 10 minutes.
+- Task memory & exploration record: successful standalone tasks with replayable steps save a local memory card (normalized instruction, target app, successful step route, failed branches; 90-day TTL; never screenshots or raw page text). On a later matching instruction the app asks for confirmation before reusing the recorded route as a reference hint; declining or a timeout falls back to normal exploration. The record detail shows the exploration tree (success path plus failed/no-change branches).
 - Local apps first: requirements that can be fulfilled by local apps—such as weather, alarms, calendars, calculators, notes, contacts, SMS, music, and navigation—prefer system or installed apps rather than opening browser search by default.
 - Language settings: follows system by default; can be set to "Follow system / 简体中文 / English" in Settings; the onboarding screen, settings page, and all Compose UI switch immediately without restart.
-- Floating control bar: stays at the top while tasks/live instructions run, showing status and progress; supports swiping up to collapse into a thin strip at the screen edge and tapping to expand; its own overlay is controlled via `overlay_control`, not gesture dragging.
+- Floating control bar: stays at the top while tasks/live instructions run, showing status and progress; supports swiping up to collapse into a thin strip at the screen edge and tapping to expand; its own overlay is controlled via `overlay_control`, not gesture dragging. When a task fails or is stopped, the bar briefly shows a simplified failure reason (full details remain in History).
+- Tap-to-type on the floating bar: tapping the center text area turns the floating bar itself into an inline text field (no separate dialog, no placeholder). While you type, the active task pauses between steps and live microphone input is paused; the submitted text is routed as a live instruction (append or switch task, or start a new one) and is sent directly to an active Live session.
 
 ![How a task runs: hybrid perception, model decisions, safety gate, on-device action and read-back verification](./assets/diagrams/task-flow.en.png)
 
@@ -55,6 +60,7 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 
 - Local inference: ONNX Runtime Android + PP-OCRv6 Small (about 30 MB, downloaded on demand on first use with byte count and SHA-256 verification).
 - Triggering: when the UI tree is missing or text is sparse, workflow targets are missing, and during offline verification, OCR results are merged into the snapshot as `source="ocr"` elements; OCR elements support tap/long-press, while input/clear and toggle states still defer to the UI tree.
+- Confirmation policy: ordinary taps on OCR/vision-recognized text (including canvas/game pages with no accessibility tree) no longer force confirmation just because no tree target matches; recognized text that hits payment, send, delete, security, or other risk words still goes through the safety gate.
 - Safety boundaries unchanged: hard-protected apps, sensitive apps, password/verification-code pages, and `FLAG_SECURE` are neither screenshotted nor OCR'd; screenshots are never written to disk.
 
 ### Live Instructions
@@ -107,7 +113,8 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 - Regular sensitive apps (banking, payment, wallets, password managers) are denied reading and operations by default.
 - Password/verification-code pages, system permission/installation dialogs, and lock-screen credential pages pause automation and leave them to the user; verification codes and passwords are neither read nor typed.
 - Prompt-injection protection: screen text, web pages, and notifications are untrusted data and must not change rules or bypass safety boundaries; to accomplish the user's explicit goal, reading questions/referring to on-screen instructions is allowed as needed.
-- Control confirmation: payment and deletion always require confirmation; sending, changing settings, and security-related operations can be relaxed per settings. Focusing and typing in an input box itself does not require confirmation.
+- Control confirmation: payment and deletion always require confirmation; sending, changing settings, and security-related operations can be relaxed per settings. Focusing and typing in an input box itself does not require confirmation; ordinary vision/OCR taps do not confirm merely because the accessibility tree target is missing.
+- Confirmation UI: confirmations are approved only in the floating overlay, whose bar keeps only Reject / Allow; it never launches DroidCue automatically and no longer uses a full-screen notification to bring the app forward.
 - DroidCue's own UI: pages are readable and operable like other apps, including buttons and settings; operations involving keys or credentials (API Key, Bearer Token, web access code, password/lock credentials: reveal/copy/refresh/input) are refused and hidden; only genuinely dangerous actions ask for extra confirmation.
 - Data minimization: raw audio and screenshots are not saved by default; API keys, MCP tokens, and lock-screen credentials are encrypted with Keystore AES-GCM; one-tap clearing of local data is provided.
 - Stop mechanisms: notification bar, run page, floating window, live-instruction stop word, returning to DroidCue from another app, MCP, and the web console can all cancel and record the source.
@@ -117,7 +124,7 @@ DroidCue is an "Android phone that listens to you": give it a task by text or vo
 - Records page: All/Completed/Stopped/Needs confirmation/Failed/Segments filters, date grouping, actual step flow, voice transcriptions, repeat-block iteration paths, AI repair markers, and "Save as draft".
 - Settings page order: Pre-run self-check → Voice and live instructions → Models → Live Sessions (Live) → OCR → Lock screen and auto-unlock → Security and protection → Remote connections (MCP) → Web console → **Language** → **Version Updates** → Data and privacy.
 - The language block is below the web console, with options "Follow system / 简体中文 / English", defaulting to Follow system.
-- Version updates: checks the [GitHub Releases](https://github.com/x177plus/DroidCue/releases) latest release, shows current version, release notes and APK size, downloads the APK into the app cache, verifies package name, version and signing certificate, and opens the system installer; release tag `vX.Y.Z` should match the APK version.
+- Version updates: checks the [GitHub Releases](https://github.com/x177plus/DroidCue/releases) latest release via the GitHub API, switching to the [gh-proxy](https://gh-proxy.com/)-fronted GitHub API when GitHub is unreachable or rate-limited; shows current version, release notes and APK size, downloads the APK into the app cache (GitHub direct URL first, then gh-proxy on failure or a too-slow transfer), verifies package name, version and signing certificate, and opens the system installer; release tag `vX.Y.Z` should match the APK version. Gitee is only a transitional mirror for apps ≤v0.0.3 and will be retired once old versions are covered.
 - Data and privacy: locally stores operation records, workflow drafts and historical snapshots, and redacted audit logs; does not save raw audio; can clear all local data.
 
 ## Build
@@ -160,10 +167,10 @@ $env:JAVA_HOME = "D:\Program Files\Android\Android Studio\jbr"
 ## Updating the App
 
 1. Open "Settings → Version Updates" and tap "Check for updates".
-2. The app reads the latest GitHub Release, compares it with the installed version, and shows the release notes and APK size.
-3. Tap "Download update"; the APK is downloaded into the app cache and verified for package name, version tag, and signing certificate.
+2. The app reads the latest GitHub Release through the GitHub API (falling back to the gh-proxy-fronted GitHub API when GitHub is unreachable or rate-limited), compares it with the installed version, and shows the release notes and APK size.
+3. Tap "Download update"; the APK is downloaded into the app cache (GitHub direct URL first, switching to gh-proxy on failure or a too-slow transfer) and verified for package name, version tag, and signing certificate.
 4. Tap "Install update". On first use Android asks you to allow "Install unknown apps" for DroidCue; after granting permission, returning to DroidCue opens the system installer automatically.
-5. Maintainer release convention: create a GitHub Release tagged `vX.Y.Z` matching the app's `versionName` (the first release is `v0.0.1`), attach an `.apk` asset (preferably `app-release.apk`), and increase `versionCode` for subsequent releases. Releases without an `.apk` asset are reported as unavailable.
+5. Maintainer release convention: create a GitHub Release tagged `vX.Y.Z` matching the app's `versionName` (the first release is `v0.0.1`), attach an `.apk` asset named `DroidCue-vX.Y.Z-arm64.apk` from the next release onward (upload the built `app-release.apk` under that name; earlier releases v0.0.1–v0.0.3 used `app-release.apk`, which the in-app updater still accepts), and increase `versionCode` for subsequent releases. Releases without an `.apk` asset are reported as unavailable. In-app updates no longer use Gitee: new versions rely only on GitHub / gh-proxy. During the transition, still mirror the release to Gitee with `node scripts/release-gitee.mjs --tag vX.Y.Z --apk app/build/outputs/apk/release/app-release.apk --notes-file <notes>` (needs `GITEE_TOKEN`; pushes a `HEAD` snapshot to Gitee `master` and keeps only the latest Release on Gitee), publishing a Release that keeps only the latest APK asset so apps ≤v0.0.3 (with the built-in Gitee fallback) keep updating; retire the script and Gitee mirror once old versions are covered.
 
 ## Verification
 
@@ -188,6 +195,7 @@ Real-device boundaries (need verification on real devices and real models): acce
 ## Community & Acknowledgments
 
 - [LINUX DO](https://linux.do) — a new kind of ideal community. Where possible begins.
+- [OpenAI Skydive](https://openai.com/index/meet-skydive) — the desktop computer-use interface that inspired DroidCue's floating control bar and live interaction model. DroidCue is an independent project and is not affiliated with OpenAI.
 
 ## License
 

@@ -14,6 +14,7 @@ enum class OverlayTone(val color: Int) {
     Idle(0xFF9FB2AA.toInt()),
     Thinking(0xFF4E9BFF.toInt()),
     Executing(0xFFE4532B.toInt()),
+    Paused(0xFFE8A33D.toInt()),
     Success(0xFF34C77B.toInt()),
     Failed(0xFFE5484D.toInt()),
 }
@@ -56,15 +57,20 @@ internal object OverlayBarPlanner {
             }
             activeTask || activeRun -> {
                 val scheduledRun = activeRun && run?.triggerType == "schedule"
+                val taskPaused = activeTask && task?.paused == true
                 OverlayBarSpec(
-                    label = if (scheduledRun) "自动执行" else "操作中",
+                    label = when {
+                        taskPaused -> "已暂停"
+                        scheduledRun -> "自动执行"
+                        else -> "操作中"
+                    },
                     actionLabel = "终止",
                     danger = true,
                     progress = progress,
-                    tone = if (scheduledRun) {
-                        OverlayTone.Executing
-                    } else {
-                        task?.takeIf { activeTask }?.let { taskTone(it) } ?: OverlayTone.Executing
+                    tone = when {
+                        taskPaused -> OverlayTone.Paused
+                        scheduledRun -> OverlayTone.Executing
+                        else -> task?.takeIf { activeTask }?.let { taskTone(it) } ?: OverlayTone.Executing
                     },
                 )
             }
@@ -73,18 +79,26 @@ internal object OverlayBarPlanner {
     }
 
     private fun taskLabel(task: ActiveTaskState): String {
+        if (task.paused) return "已暂停"
         val current = task.planCurrent
         val total = task.planTotal
         if (current != null && total != null && total > 0 && current > 0) {
             return "${current.coerceIn(0, total)}/$total"
         }
-        val progress = task.progress
-        if (progress.contains("理解") || progress.contains("文本计划未") || progress.contains("文字计划未")) return "理解"
         return "执行"
     }
 
-    private fun taskTone(task: ActiveTaskState): OverlayTone =
-        if (taskLabel(task) == "理解") OverlayTone.Thinking else OverlayTone.Executing
+    private fun taskTone(task: ActiveTaskState): OverlayTone = when {
+        task.paused -> OverlayTone.Paused
+        isThinkingProgress(task.progress) -> OverlayTone.Thinking
+        else -> OverlayTone.Executing
+    }
+
+    /** Visual-first agent progress texts emitted while a model/vision call is in flight. */
+    private fun isThinkingProgress(progress: String): Boolean =
+        progress.contains("模型思考中") ||
+            progress.contains("视觉定位") ||
+            progress.contains("读取当前屏幕")
 
     private fun taskProgress(task: ActiveTaskState): OverlayProgress {
         val current = task.planCurrent

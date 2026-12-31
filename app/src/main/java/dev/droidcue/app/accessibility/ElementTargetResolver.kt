@@ -19,6 +19,50 @@ object ApprovedTargetPolicy {
     fun allows(live: ElementTargetSpec, approved: List<ElementTargetSpec>): Boolean =
         approved.isNotEmpty() && ElementTargetResolver.matchesApproved(live, approved)
 
+    /**
+     * Re-anchors approved target specs to the current live bounds of the SAME semantic target.
+     * Used only for ordinary fast-dispatch actions from an unsettled/animated observation: the
+     * semantic identity (view-id/class/package/full label/flags) must match a unique live node
+     * in the target node chain; moved bounds are then taken from that live node so node/gesture
+     * approval checks and point constraints use the current rectangle. Ambiguous or missing live
+     * matches keep the old bounds (and therefore fail the subsequent approval check closed).
+     */
+    fun rebaseApprovedToLive(
+        liveChain: List<ElementTargetSpec>,
+        approved: List<ElementTargetSpec>,
+    ): List<ElementTargetSpec> {
+        if (approved.isEmpty() || liveChain.isEmpty()) return approved
+        return approved.map { candidate ->
+            val matches = liveChain.filter { live -> sameSemanticsIgnoringBounds(live, candidate) }
+            if (matches.size == 1) candidate.copy(bounds = matches[0].bounds) else candidate
+        }
+    }
+
+    private fun sameSemanticsIgnoringBounds(
+        live: ElementTargetSpec,
+        candidate: ElementTargetSpec,
+    ): Boolean {
+        if (candidate.viewId != live.viewId) return false
+        if (candidate.className != live.className) return false
+        if (candidate.packageName != live.packageName) return false
+        if (!candidate.volatileObservedText) {
+            if (candidate.text.trim() != live.text.trim()) return false
+            if (candidate.description.trim() != live.description.trim()) return false
+            if (candidate.hint.trim() != live.hint.trim()) return false
+            if (candidate.labelHint.trim() != live.labelHint.trim()) return false
+        }
+        if (candidate.checkable != live.checkable) return false
+        if (candidate.clickable != live.clickable) return false
+        if (candidate.longClickable != live.longClickable) return false
+        if (candidate.scrollable != live.scrollable) return false
+        if (candidate.editable != live.editable) return false
+        if (candidate.enabled != live.enabled) return false
+        if (candidate.windowIdentity.isNotBlank() &&
+            candidate.windowIdentity != live.windowIdentity
+        ) return false
+        return true
+    }
+
     /** Indices of the actionable node chain (self + ancestors) that are part of the approved set. */
     fun approvedActionableIndices(
         chain: List<ElementTargetSpec>,

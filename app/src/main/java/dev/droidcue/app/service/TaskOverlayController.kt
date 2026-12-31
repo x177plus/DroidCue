@@ -10,19 +10,29 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import dev.droidcue.app.accessibility.DroidCueAccessibilityService
@@ -41,7 +51,7 @@ import kotlinx.coroutines.withContext
 /**
  * Compact system overlay with a fixed window size:
  * - status bar: a single row with a short label ("实时" / "操作中") and one action button on the right;
- * - confirmation: the same compact size, replaced by three side-by-side buttons ("拒绝", "详情", "允许").
+ * - confirmation: the same compact size, replaced by two side-by-side buttons ("拒绝", "允许").
  *   The window is marked FLAG_SECURE while a confirmation bar is showing.
  * When the accessibility service is connected the window is added as TYPE_ACCESSIBILITY_OVERLAY, so it
  * stays visible over Settings and system dialogs that hide ordinary app overlays. Otherwise it falls
@@ -78,6 +88,7 @@ class TaskOverlayController(
     private var barDesiredVisible = false
     private var collapsed = false
     private var flashTone: OverlayTone? = null
+    private var flashMessage: String = ""
     private var flashRunnable: Runnable? = null
     private var modeAnimator: ValueAnimator? = null
     private var transitionTargetCollapsed: Boolean? = null
@@ -86,11 +97,24 @@ class TaskOverlayController(
     private var currentRequest: ConfirmationRequest? = null
     private var confirmRejectButton: TextView? = null
     private var confirmAllowButton: TextView? = null
-    private var confirmDetailsButton: TextView? = null
     private var boundConfirmInstanceId: String? = null
-    /** Invoked when the user taps 详情 on the confirmation bar; the binder brings the app forward. */
+    /** Invoked when the user taps the center text area of the status bar to type a command. */
     @Volatile
-    var onShowDetails: (() -> Unit)? = null
+    var onCommandTap: (() -> Unit)? = null
+    /** Typing lifecycle callbacks: start pauses the task/voice, cancel/submit resume them. */
+    @Volatile
+    var onCommandInputStart: (() -> Unit)? = null
+    @Volatile
+    var onCommandInputCancel: (() -> Unit)? = null
+    @Volatile
+    var onCommandSubmit: ((String) -> Unit)? = null
+    private var inputMode = false
+    private var barRow: LinearLayout? = null
+    private var inputRow: LinearLayout? = null
+    private var inputEdit: EditText? = null
+    private var inputSendButton: TextView? = null
+    private var inputOriginalFlags: Int? = null
+    private var inputOriginalSoftInput: Int? = null
     private val suppressGate = ReentrantSuppressGate()
     private var suppressedOriginalFlags: Int? = null
 
@@ -137,11 +161,12 @@ class TaskOverlayController(
     }
 
     /** Shows a short green/red end-of-task flash, then returns to the live bar or hides. */
-    fun flash(tone: OverlayTone) = onMain {
+    fun flash(tone: OverlayTone, message: String = "") = onMain {
         if (tone != OverlayTone.Success && tone != OverlayTone.Failed) return@onMain
         if (!ensureOverlay()) return@onMain
         cancelFlashLocked()
         flashTone = tone
+        flashMessage = if (tone == OverlayTone.Failed) message.trim().take(24) else ""
         applyModeLocked()
         var runnable: Runnable? = null
         runnable = Runnable {
@@ -149,22 +174,25 @@ class TaskOverlayController(
                 if (flashRunnable === runnable) {
                     flashRunnable = null
                     flashTone = null
+                    flashMessage = ""
                     applyModeLocked()
                 }
             }
         }
         flashRunnable = runnable
-        mainHandler.postDelayed(runnable, FLASH_MS)
+        mainHandler.postDelayed(runnable, if (tone == OverlayTone.Failed && flashMessage.isNotBlank()) 3200L else FLASH_MS)
     }
 
     /** Hides the status bar (and removes the overlay when no confirmation is showing). */
     fun hide() = onMain {
+        if (inputMode) exitCommandInputLocked(cancelled = true)
         cancelFlashLocked()
         barDesiredVisible = false
         if (currentRequest == null) removeViewLocked() else applyModeLocked()
     }
 
     fun showConfirmation(request: ConfirmationRequest) = onMain {
+        if (inputMode) exitCommandInputLocked(cancelled = true)
         cancelFlashLocked()
         cancelModeTransitionLocked()
         currentRequest = request
@@ -195,8 +223,7 @@ class TaskOverlayController(
     private fun bindConfirmButtonsLocked(request: ConfirmationRequest) {
         if (boundConfirmInstanceId != request.instanceId ||
             confirmRejectButton == null ||
-            confirmAllowButton == null ||
-            confirmDetailsButton == null
+            confirmAllowButton == null
         ) {
             rebuildConfirmViewsLocked()
             boundConfirmInstanceId = request.instanceId
@@ -219,7 +246,6 @@ class TaskOverlayController(
                 request.sessionId,
             )
         }
-        confirmDetailsButton?.setOnClickListener { onShowDetails?.invoke() }
     }
 
     private fun rebuildConfirmViewsLocked() {
@@ -236,10 +262,6 @@ class TaskOverlayController(
             it.isPressed = false
         }
         confirmAllowButton?.let {
-            it.setOnClickListener(null)
-            it.isPressed = false
-        }
-        confirmDetailsButton?.let {
             it.setOnClickListener(null)
             it.isPressed = false
         }
@@ -268,7 +290,7 @@ class TaskOverlayController(
     }
 
     /** Current overlay window bounds in screen pixels, or null when not shown. Call on the main thread. */
-    fun overlayBoundsOnScreen(): OverlayRect? {
+    override fun overlayBoundsOnScreen(): OverlayRect? {
         val view = root ?: return null
         if (view.width <= 0 || view.height <= 0) return null
         val location = IntArray(2)
@@ -277,6 +299,96 @@ class TaskOverlayController(
     }
 
     fun coversScreenPoint(x: Float, y: Float): Boolean = overlayBoundsOnScreen()?.contains(x, y) == true
+
+    fun isCommandInputShowing(): Boolean = inputMode
+
+    /** Switches the floating bar itself into an inline text field and shows the IME. */
+    fun beginCommandInput() = onMain {
+        if (inputMode || currentRequest != null) return@onMain
+        if (!ensureOverlay()) return@onMain
+        collapsed = false
+        cancelModeTransitionLocked()
+        inputMode = true
+        inputEdit?.setText("")
+        updateInputSendState()
+        applyInputWindowModeLocked(true)
+        applyModeLocked()
+        onCommandInputStart?.invoke()
+        val edit = inputEdit
+        edit?.postDelayed({
+            if (inputMode && inputEdit === edit) {
+                edit.requestFocus()
+                val imm = appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }, 80)
+    }
+
+    private fun cancelCommandInput() = onMain {
+        if (inputMode) exitCommandInputLocked(cancelled = true)
+    }
+
+    private fun submitCommandInput() {
+        if (!inputMode) return
+        val text = inputEdit?.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        exitCommandInputLocked(cancelled = false) {
+            onCommandSubmit?.invoke(text)
+        }
+    }
+
+    private fun updateInputSendState() {
+        val send = inputSendButton ?: return
+        val enabled = !inputEdit?.text.isNullOrBlank()
+        send.isEnabled = enabled
+        send.alpha = if (enabled) 1f else 0.55f
+    }
+
+    private fun exitCommandInputLocked(cancelled: Boolean, afterRestore: (() -> Unit)? = null) {
+        if (!inputMode) {
+            afterRestore?.invoke()
+            return
+        }
+        inputMode = false
+        val edit = inputEdit
+        edit?.let { view ->
+            val imm = appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+            view.clearFocus()
+            view.setText("")
+        }
+        applyInputWindowModeLocked(false)
+        applyModeLocked()
+        if (cancelled) onCommandInputCancel?.invoke()
+        afterRestore?.invoke()
+    }
+
+    private fun applyInputWindowModeLocked(active: Boolean) {
+        val current = root ?: return
+        val lp = current.layoutParams as? WindowManager.LayoutParams ?: return
+        if (active) {
+            if (inputOriginalFlags == null) {
+                inputOriginalFlags = lp.flags
+                inputOriginalSoftInput = lp.softInputMode
+            }
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            lp.width = dp(COMPACT_WIDTH_DP)
+            lp.height = dp(COMPACT_HEIGHT_DP)
+            lp.y = topSafeInsetPx() + dp(COMPACT_MARGIN_DP)
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        } else {
+            lp.flags = inputOriginalFlags ?: (lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            lp.softInputMode = inputOriginalSoftInput ?: 0
+            inputOriginalFlags = null
+            inputOriginalSoftInput = null
+            lp.width = dp(COMPACT_WIDTH_DP)
+            lp.height = dp(COMPACT_HEIGHT_DP)
+            lp.y = topSafeInsetPx() + dp(COMPACT_MARGIN_DP)
+        }
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        runCatching { windowManager.updateViewLayout(current, lp) }
+    }
 
     private fun applyNotTouchableLocked() {
         // The confirmation manager may already have completed while the binder coroutine has not
@@ -315,6 +427,7 @@ class TaskOverlayController(
         _confirmationVisible.value = false
         barDesiredVisible = false
         collapsed = false
+        if (inputMode) exitCommandInputLocked(cancelled = true)
         removeViewLocked()
     }
 
@@ -323,6 +436,7 @@ class TaskOverlayController(
         val nextContext: Context = service ?: appContext
         val nextAccessibility = service != null
         if (nextContext === windowContext && nextAccessibility == useAccessibilityOverlay) return
+        if (inputMode) exitCommandInputLocked(cancelled = true)
         if (root != null) removeViewLocked()
         windowContext = nextContext
         windowManager = nextContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -337,7 +451,7 @@ class TaskOverlayController(
             return false
         }
         val ctx = windowContext
-        val container = FrameLayout(ctx)
+        val container = OverlayRootLayout(ctx)
         buildBarViews(container)
         buildConfirmViews(container)
         val edge = OverlayEdgeProgressView(ctx).apply {
@@ -419,6 +533,29 @@ class TaskOverlayController(
             includeFontPadding = false
             isFocusable = false
         }
+        scroll.isClickable = true
+        scroll.contentDescription = UiText.translate("手动输入指令")
+        scroll.setOnClickListener {
+            root?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onCommandTap?.invoke()
+        }
+        // HorizontalScrollView consumes drag/tap gestures without reliably invoking click listeners,
+        // so recognize a single tap explicitly while still allowing horizontal scrolling.
+        val tapDetector = GestureDetector(
+            ctx,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                    root?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onCommandTap?.invoke()
+                    return true
+                }
+            },
+        )
+        scroll.setOnTouchListener { _, event ->
+            tapDetector.onTouchEvent(event)
+            false
+        }
         val button = TextView(ctx).apply {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -429,6 +566,87 @@ class TaskOverlayController(
             isClickable = true
             isEnabled = true
         }
+        val inputRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(5), dp(5), dp(5))
+            visibility = View.GONE
+        }
+        val cancelInput = TextView(ctx).apply {
+            text = UiText.translate("取消")
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(dp(4), 0, dp(4), 0)
+            isClickable = true
+            setOnClickListener { cancelCommandInput() }
+        }
+        val editInput = ScrollableInlineEditText(ctx).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFFFFFFF.toInt())
+            hint = ""
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            isSingleLine = true
+            maxLines = 1
+            setHorizontallyScrolling(true)
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(8), 0, dp(8), 0)
+            background = rounded(18, 0xFF223A40.toInt())
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setSelectAllOnFocus(false)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                runCatching {
+                    val cursor = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        setColor(0xFFFFFFFF.toInt())
+                        setSize(dp(2), dp(16))
+                    }
+                    textCursorDrawable = cursor
+                }
+            }
+        }
+        val sendInput = TextView(ctx).apply {
+            text = UiText.translate("发送")
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            background = rounded(18, ORANGE)
+            setPadding(dp(10), 0, dp(10), 0)
+            isClickable = true
+            isEnabled = false
+            alpha = 0.55f
+            setOnClickListener { submitCommandInput() }
+        }
+        editInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = updateInputSendState()
+        })
+        editInput.setOnEditorActionListener { _, actionId, event ->
+            val enterKey = event != null &&
+                (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+                event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEND || enterKey) {
+                submitCommandInput()
+                true
+            } else {
+                false
+            }
+        }
+        inputRow.addView(cancelInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
+        inputRow.addView(
+            editInput,
+            LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            },
+        )
+        inputRow.addView(sendInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
         val progress = OverlayProgressView(ctx)
         scroll.addView(transcript, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT))
         // Fixed-width status slot sized to the longest label ("自动执行", 4 CJK chars) measured with
@@ -442,9 +660,14 @@ class TaskOverlayController(
         row.addView(scroll, LinearLayout.LayoutParams(0, dp(BUTTON_HEIGHT_DP), 1f))
         row.addView(button, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(BUTTON_HEIGHT_DP)))
         bar.addView(row, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        bar.addView(inputRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         bar.addView(progress, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         parent.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         barContainer = bar
+        barRow = row
+        this.inputRow = inputRow
+        inputEdit = editInput
+        inputSendButton = sendInput
         statusView = status
         transcriptView = transcript
         transcriptScroll = scroll
@@ -461,20 +684,10 @@ class TaskOverlayController(
             visibility = View.GONE
         }
         val reject = compactButton(UiText.translate("拒绝"), fill = SECONDARY_BTN, textColor = 0xFFFFFFFF.toInt()) {}
-        val details = compactButton(
-            UiText.translate("详情"),
-            fill = SECONDARY_BTN,
-            textColor = 0xFFFFFFFF.toInt(),
-            small = true,
-        ) {}
         val allow = compactButton(UiText.translate("允许"), fill = ORANGE, textColor = 0xFFFFFFFF.toInt()) {}
         confirmRejectButton = reject
-        confirmDetailsButton = details
         confirmAllowButton = allow
         row.addView(reject, LinearLayout.LayoutParams(0, dp(BUTTON_HEIGHT_DP), 1f))
-        row.addView(details, LinearLayout.LayoutParams(0, dp(BUTTON_HEIGHT_DP), 0.8f).apply {
-            marginStart = dp(4)
-        })
         row.addView(allow, LinearLayout.LayoutParams(0, dp(BUTTON_HEIGHT_DP), 1f).apply {
             marginStart = dp(4)
         })
@@ -486,16 +699,15 @@ class TaskOverlayController(
         text: String,
         fill: Int,
         textColor: Int,
-        small: Boolean = false,
         onClick: () -> Unit,
     ): TextView = TextView(windowContext).apply {
         this.text = text
-        textSize = if (small) 11f else 13f
+        textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         setTextColor(textColor)
         background = rounded(19, fill)
-        setPadding(if (small) dp(2) else dp(4), 0, if (small) dp(2) else dp(4), 0)
+        setPadding(dp(4), 0, dp(4), 0)
         isClickable = true
         isEnabled = true
         contentDescription = text
@@ -511,6 +723,7 @@ class TaskOverlayController(
         val clean = OverlayTextFormatter.transcript(transcript)
         if (view.text.toString() == clean) return
         view.text = clean
+        view.alpha = 1f
         if (clean.isEmpty()) {
             scroll.scrollTo(0, 0)
             return
@@ -524,7 +737,10 @@ class TaskOverlayController(
         val flash = flashTone
         if (flash != null) {
             action.visibility = View.GONE
-            renderLabelLocked(UiText.translate(if (flash == OverlayTone.Success) "完成" else "失败"), "")
+            renderLabelLocked(
+                UiText.translate(if (flash == OverlayTone.Success) "完成" else "失败"),
+                if (flash == OverlayTone.Failed) flashMessage else "",
+            )
         } else {
             action.visibility = View.VISIBLE
             renderLabelLocked(barLabel, barTranscript)
@@ -566,6 +782,17 @@ class TaskOverlayController(
             removeViewLocked()
             return
         }
+        if (inputMode && !confirming) {
+            cancelModeTransitionLocked()
+            applyWindowModeLocked(false)
+            barContainer?.visibility = View.VISIBLE
+            confirmBar?.visibility = View.GONE
+            edgeView?.visibility = View.GONE
+            barRow?.visibility = View.GONE
+            inputRow?.visibility = View.VISIBLE
+            renderProgressLocked()
+            return
+        }
         // While the pill is sliding vertically between the expanded and edge modes, state
         // updates may keep arriving (partial transcript, progress); keep the sliding pill
         // visible and only refresh its content until the transition finishes.
@@ -583,6 +810,8 @@ class TaskOverlayController(
         barContainer?.visibility = if (showBar && !collapsedMode) View.VISIBLE else View.GONE
         confirmBar?.visibility = if (confirming) View.VISIBLE else View.GONE
         edgeView?.visibility = if (showBar && collapsedMode) View.VISIBLE else View.GONE
+        barRow?.visibility = View.VISIBLE
+        inputRow?.visibility = View.GONE
         renderContentLocked()
         renderProgressLocked()
         if (showBar && !collapsedMode) transcriptScroll?.post { transcriptScroll?.fullScroll(View.FOCUS_RIGHT) }
@@ -636,7 +865,7 @@ class TaskOverlayController(
      */
     override suspend fun setEdgeCollapsed(collapse: Boolean): Boolean =
         withContext(Dispatchers.Main.immediate) {
-            if (currentRequest != null) return@withContext false
+            if (currentRequest != null || inputMode) return@withContext false
             if (collapse) {
                 if (!collapsed) {
                     collapsed = true
@@ -653,7 +882,7 @@ class TaskOverlayController(
         get() = collapsed
 
     private fun collapseFromFloating() {
-        if (collapsed || currentRequest != null || root == null) return
+        if (collapsed || currentRequest != null || inputMode || root == null) return
         collapsed = true
         root?.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         startModeTransitionLocked(collapse = true)
@@ -738,6 +967,7 @@ class TaskOverlayController(
         flashRunnable?.let { mainHandler.removeCallbacks(it) }
         flashRunnable = null
         flashTone = null
+        flashMessage = ""
     }
 
     private fun removeViewLocked() {
@@ -748,6 +978,12 @@ class TaskOverlayController(
         root = null
         suppressedOriginalFlags = null
         barContainer = null
+        barRow = null
+        inputRow = null
+        inputEdit = null
+        inputSendButton = null
+        inputOriginalFlags = null
+        inputOriginalSoftInput = null
         statusView = null
         transcriptView = null
         transcriptScroll = null
@@ -757,7 +993,6 @@ class TaskOverlayController(
         confirmBar = null
         confirmRejectButton = null
         confirmAllowButton = null
-        confirmDetailsButton = null
         boundConfirmInstanceId = null
     }
 
@@ -769,6 +1004,95 @@ class TaskOverlayController(
 
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+
+    private inner class OverlayRootLayout(context: Context) : FrameLayout(context) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (inputMode && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                cancelCommandInput()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
+
+    /**
+     * Single-line overlay input that scrolls horizontally by dragging instead of moving the cursor
+     * or selecting text. Tapping still places the cursor and shows the keyboard.
+     */
+    private class ScrollableInlineEditText(context: Context) : EditText(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var startScrollX = 0
+        private var dragging = false
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    startScrollX = scrollX
+                    dragging = false
+                    isPressed = true
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (!dragging && abs(dx) > touchSlop && abs(dx) > abs(dy)) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        val maxScroll = maxScrollX()
+                        scrollX = (startScrollX - dx.roundToInt()).coerceIn(0, maxScroll)
+                        return true
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    isPressed = false
+                    if (!dragging) {
+                        requestFocus()
+                        placeCursorAt(event.x)
+                        showKeyboard()
+                        performClick()
+                    }
+                    dragging = false
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isPressed = false
+                    dragging = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        private fun maxScrollX(): Int {
+            val layout = layout ?: return 0
+            val viewport = width - totalPaddingLeft - totalPaddingRight
+            return (layout.getLineWidth(0).roundToInt() - viewport).coerceAtLeast(0)
+        }
+
+        private fun placeCursorAt(x: Float) {
+            val layout = layout ?: return
+            val contentX = (x - totalPaddingLeft + scrollX).coerceAtLeast(0f)
+            val offset = layout.getOffsetForHorizontal(0, contentX)
+            val length = text?.length ?: 0
+            setSelection(offset.coerceIn(0, length))
+        }
+
+        private fun showKeyboard() {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
     }
 
     private class CollapsibleBarLayout(

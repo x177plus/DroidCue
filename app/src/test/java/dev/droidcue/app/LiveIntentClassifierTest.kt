@@ -25,6 +25,25 @@ class LiveIntentClassifierTest {
     }
 
     @Test
+    fun barePauseWordsAreNoLongerClassifiedAsAppendByTheHeuristic() {
+        // Pause/resume words are handled by the live router before the active append classifier.
+        // "等一下" moved out of APPEND_MARKERS so a bare pause word never looks like an append;
+        // a longer correction still carries its own append marker ("先别").
+        for (utterance in listOf("等一下", "停下", "暂停", "慢着")) {
+            assertNull("pause word must not be append: $utterance", LiveIntentHeuristics.decide("打开设置", utterance))
+        }
+        assertEquals(
+            LiveInstructionIntent.CONTINUE_CURRENT,
+            LiveIntentHeuristics.decide("打开 OrbDrop，给 D1159 发消息：你好", "等一下，先别发送")?.intent,
+        )
+        // Non-paused "继续" keeps the existing active append behavior.
+        assertEquals(
+            LiveInstructionIntent.CONTINUE_CURRENT,
+            LiveIntentHeuristics.decide("打开设置", "继续")?.intent,
+        )
+    }
+
+    @Test
     fun ambiguousSentencesFallBackToClassifier() {
         assertNull(LiveIntentHeuristics.decide("打开设置", "把亮度调到最高"))
         assertNull(LiveIntentHeuristics.decide("打开 OrbDrop，给 D1159 发消息：你好", "你好"))

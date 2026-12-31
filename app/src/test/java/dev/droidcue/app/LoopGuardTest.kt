@@ -69,12 +69,74 @@ class LoopGuardTest {
     @Test
     fun scrollWithoutChangeTriggersOnFourth() {
         val guard = LoopGuard()
-        repeat(3) {
-            assertFalse(guard.observe("scroll", scroll(), success = true, screenChanged = false).stop)
+        // Four distinct no-progress scrolls: only the NO-progress limit triggers on the 4th.
+        repeat(3) { index ->
+            val args = buildJsonObject {
+                put("direction", "down")
+                put("elementId", 100 + index)
+            }
+            assertFalse(guard.observe("scroll", args, success = true, screenChanged = false).stop)
         }
-        val verdict = guard.observe("scroll", scroll(), success = true, screenChanged = false)
+        val fourth = buildJsonObject {
+            put("direction", "down")
+            put("elementId", 103)
+        }
+        val verdict = guard.observe("scroll", fourth, success = true, screenChanged = false)
         assertTrue(verdict.stop)
         assertTrue(verdict.message.orEmpty().contains("界面没有变化"))
+    }
+
+    @Test
+    fun identicalSwipeWithoutChangeStopsOnSecond() {
+        val guard = LoopGuard()
+        val swipe = buildJsonObject {
+            put("x1", 800)
+            put("y1", 500)
+            put("x2", 200)
+            put("y2", 500)
+        }
+        assertFalse(guard.observe("swipe", swipe, success = true, screenChanged = false).stop)
+        val verdict = guard.observe("swipe", swipe, success = true, screenChanged = false)
+        assertTrue("identical no-change swipe must stop on the 2nd attempt", verdict.stop)
+        assertTrue(
+            verdict.message.orEmpty().contains("重复") || verdict.message.orEmpty().contains("循环"),
+        )
+    }
+
+    @Test
+    fun identicalSwipeWithScreenChangeDoesNotTrigger() {
+        val guard = LoopGuard()
+        val swipe = buildJsonObject {
+            put("x1", 800)
+            put("y1", 500)
+            put("x2", 200)
+            put("y2", 500)
+        }
+        repeat(10) {
+            val verdict = guard.observe("swipe", swipe, success = true, screenChanged = true)
+            assertFalse("progressing swipes must be allowed: #$it", verdict.stop)
+        }
+    }
+
+    @Test
+    fun swipeSignatureIgnoresSnapshotId() {
+        val guard = LoopGuard()
+        val first = buildJsonObject {
+            put("x1", 800)
+            put("y1", 500)
+            put("x2", 200)
+            put("y2", 500)
+            put("snapshotId", "s1")
+        }
+        val second = buildJsonObject {
+            put("snapshotId", "s2")
+            put("x2", 200)
+            put("y2", 500)
+            put("x1", 800)
+            put("y1", 500)
+        }
+        assertFalse(guard.observe("swipe", first, success = true, screenChanged = false).stop)
+        assertTrue(guard.observe("swipe", second, success = true, screenChanged = false).stop)
     }
 
     @Test
@@ -163,5 +225,29 @@ class LoopGuardTest {
         val verdict = guard.observe("tap", tap(3), success = true, screenChanged = false)
         assertTrue(verdict.stop)
         assertTrue(verdict.message.orEmpty().contains("界面没有变化"))
+    }
+
+    @Test
+    fun explorationModeNeverStopsOnFixedNoProgressOrRepeatThresholds() {
+        val guard = LoopGuard()
+        val a = tap(1)
+        repeat(10) {
+            val verdict = guard.observe("tap", a, success = true, screenChanged = false, explorationMode = true)
+            assertFalse("planned exploration must not stop on repeated/no-progress taps", verdict.stop)
+        }
+        val swipe = buildJsonObject {
+            put("x1", 800)
+            put("y1", 500)
+            put("x2", 200)
+            put("y2", 500)
+        }
+        repeat(10) {
+            val verdict = guard.observe("swipe", swipe, success = true, screenChanged = false, explorationMode = true)
+            assertFalse("planned exploration must not stop on repeated/no-progress swipes", verdict.stop)
+        }
+        // Ordinary (unplanned) mode starts clean after exploration mode and keeps the 3-action limit.
+        assertFalse(guard.observe("tap", tap(2), success = true, screenChanged = false).stop)
+        assertFalse(guard.observe("tap", tap(3), success = true, screenChanged = false).stop)
+        assertTrue(guard.observe("tap", tap(4), success = true, screenChanged = false).stop)
     }
 }

@@ -1,5 +1,6 @@
 package dev.droidcue.app.agent
 
+import dev.droidcue.app.service.OverlayRect
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -42,10 +43,20 @@ object OverlayControlPolicy {
     }
 
     fun unavailableMessage(): String = "悬浮窗控制器不可用，无法调整悬浮窗"
+
+    /**
+     * Direct-vision overlay recovery collapses the overlay and then still has to dispatch the
+     * target tap: both actions must fit the remaining action budget before collapsing.
+     */
+    fun canSpendCollapseAndTap(actionCount: Int, maxActions: Int): Boolean =
+        actionCount >= 0 && maxActions >= 2 && actionCount + 2 <= maxActions
 }
 
 /** Minimal host-side edge-collapse capability; implemented by TaskOverlayController and fakeable in tests. */
 fun interface OverlayEdgeControl {
     /** Returns false only when the overlay is currently showing a confirmation bar that must stay visible. */
     suspend fun setEdgeCollapsed(collapse: Boolean): Boolean
+
+    /** Current overlay window bounds in screen pixels, or null when no overlay is shown. */
+    fun overlayBoundsOnScreen(): OverlayRect? = null
 }

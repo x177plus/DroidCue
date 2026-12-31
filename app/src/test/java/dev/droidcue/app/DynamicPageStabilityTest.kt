@@ -12,7 +12,6 @@ import dev.droidcue.app.accessibility.UiSnapshot
 import dev.droidcue.app.accessibility.fingerprintOf
 import dev.droidcue.app.agent.AgentBatchFreshnessPolicy
 import dev.droidcue.app.agent.DirectNodeTapPolicy
-import dev.droidcue.app.agent.PlannedTargetResolver
 import dev.droidcue.app.agent.ScreenContinuityPolicy
 import dev.droidcue.app.agent.ScreenContinuityResult
 import dev.droidcue.app.execution.ActionDispatchPolicy
@@ -460,50 +459,4 @@ class DynamicPageStabilityTest {
         assertFalse(ApprovedTargetPolicy.allows(candidate, listOf(targetSpec.copy(volatileObservedText = false))))
     }
 
-    @Test
-    fun browserSearchEntryAndPairedSearchFieldResolveDeterministically() {
-        val fakeSearch = element(
-            0, className = "EditText", description = "热门词", bounds = Rect(48, 243, 792, 363),
-            clickable = true, editable = false, labelHint = "搜索", packageName = "com.huawei.browser",
-        )
-        val searchContainer = element(
-            1, className = "LinearLayout", viewId = "com.huawei.browser:id/homepage_search_bar",
-            bounds = Rect(48, 219, 804, 387), clickable = true, packageName = "com.huawei.browser",
-        )
-        assertEquals(
-            fakeSearch,
-            PlannedTargetResolver.resolveTap(listOf(fakeSearch, searchContainer), "搜索", "input"),
-        )
-
-        val urlBar = element(
-            2, className = "EditText", viewId = "com.huawei.browser:id/url_bar",
-            text = "热门词", hint = "热门词", bounds = Rect(204, 159, 717, 224),
-            clickable = true, editable = true, packageName = "com.huawei.browser",
-        )
-        val searchButton = element(
-            3, className = "Button", description = "搜索", labelHint = "搜索",
-            bounds = Rect(852, 144, 1020, 240), clickable = true, packageName = "com.huawei.browser",
-        )
-        assertEquals(
-            urlBar,
-            PlannedTargetResolver.resolveEditable(listOf(urlBar, searchButton), "搜索", "input"),
-        )
-        assertNull(PlannedTargetResolver.resolveEditable(listOf(urlBar), "搜索", "input"))
-        val secondEditable = element(
-            4, className = "EditText", viewId = "com.huawei.browser:id/other_input",
-            bounds = Rect(0, 0, 100, 60), editable = true, packageName = "com.huawei.browser",
-        )
-        assertNull(
-            PlannedTargetResolver.resolveEditable(
-                listOf(urlBar, secondEditable, searchButton), "搜索", "input",
-            ),
-        )
-        // After typing, the submit button (not the URL bar) is the unique clickable "搜索" target.
-        val typedUrlBar = urlBar.copy(text = "示例游戏")
-        assertEquals(
-            searchButton,
-            PlannedTargetResolver.resolveTap(listOf(typedUrlBar, searchButton), "搜索", "button"),
-        )
-        assertNotNull(PlannedTargetResolver.resolveTap(listOf(fakeSearch), "搜索", "button"))
-    }
 }

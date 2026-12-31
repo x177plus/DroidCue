@@ -795,7 +795,22 @@
   "按名运行的流程任务记录绑定运行时的流程内容；不提供确定性重复执行，修复完成后可另存为草稿。": "Workflow task records run by name are bound to the workflow content from that run; deterministic re-run is unavailable, and after repair you can save a draft separately.",
   "来源：自动化详情。立即执行，不创建或启用定时自动化，也不修改流程模板；每轮仍经过安全校验与确认。": "Source: Automation details. Runs immediately without creating or enabling a scheduled automation or modifying the workflow template; each round still goes through safety checks and confirmation.",
   "通过浏览器或安装包安装（非应用商店）时，Android 13+ 会限制开启无障碍：如果系统无障碍页里 DroidCue 的开关是灰色或提示「受限设置」，请打开「应用信息」→ 右上角菜单 →「允许受限设置」，再回来开启无障碍。部分机型还需允许「自启动 / 后台运行 / 悬浮窗」。": "When installed from a browser or APK (outside an app store), Android 13+ restricts enabling accessibility: if DroidCue's switch is greyed out or shows “Restricted setting” in system accessibility settings, open “App info” → top-right menu → “Allow restricted settings”, then come back and enable accessibility. Some devices also need “Auto-launch / Background activity / Display over other apps”.",
-  "打开应用信息": "Open app info"
+  "打开应用信息": "Open app info",
+  "手动输入指令": "Type a command",
+  "输入中": "Typing",
+  "语音已暂停 · 正在输入指令": "Voice paused · typing a command",
+  "语音输入已暂停 · 正在手动输入指令": "Voice input paused · typing a command",
+  "麦克风已暂停 · 正在手动输入指令": "Microphone paused · typing a command",
+  "自动化运行中，暂不支持手动输入": "Manual input is not supported while an automation is running",
+  "已发送": "Sent",
+  "实时会话未就绪，指令未发送": "Live session is not ready; command not sent",
+  "实时指令未发送": "Live command not sent",
+  "实时指令未就绪，指令未发送": "Live instruction is not ready; command not sent",
+  "已排队，当前自动化结束后执行": "Queued; it will run after the current automation finishes",
+  "已追加到当前任务": "Appended to the current task",
+  "已切换并开始新任务": "Switched to a new task",
+  "已开始执行": "Started",
+  "指令已取消": "Command cancelled"
  },
  "templates": {
   "定时触发 · {}": "Scheduled trigger · {}",

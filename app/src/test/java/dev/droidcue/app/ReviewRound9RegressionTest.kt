@@ -12,8 +12,6 @@ import dev.droidcue.app.agent.AgentOutcome
 import dev.droidcue.app.agent.ExternalToolOutcome
 import dev.droidcue.app.agent.FastCommands
 import dev.droidcue.app.agent.LaunchAppPolicy
-import dev.droidcue.app.agent.PlanAction
-import dev.droidcue.app.agent.TextPlanner
 import dev.droidcue.app.agent.blockedAgentOutcome
 import dev.droidcue.app.data.AppDatabaseSchema
 import dev.droidcue.app.data.AppSettings
@@ -429,87 +427,6 @@ class ReviewRound9RegressionTest {
         }
         assertNull(FastCommands.match("点击输入框填到"))
         assertNull(FastCommands.match("点击输入框填进"))
-        // Shared verb set still recognizes reverse object + fill-to literal authorization.
-        assertEquals(
-            setOf("你好"),
-            TextPlanner.authorizedInputLiterals("点击右上角搜索框把‘你好’填到输入框"),
-        )
-        assertEquals(
-            setOf("hi"),
-            TextPlanner.authorizedInputLiterals("把‘hi’填进输入框"),
-        )
-        val parsed = TextPlanner.parse(
-            """{"steps":[{"action":"tap","target":"右上角搜索框"},{"action":"type","text":"你好"}]}""",
-            instruction = "点击右上角搜索框把‘你好’填到输入框",
-        )
-        assertNotNull(parsed)
-        assertFalse(parsed!!.needsVision)
-        assertEquals("你好", parsed.steps[1].text)
-    }
-
-    @Test
-    fun m04NestedQuotedPlaceholderCannotBypassAuthorizationAndOnlyAuthorizedLiteralRewrites() {
-        // Bypass attempt: model returns ““内容”” where 内容 is the control name, not authorized input.
-        val bypass = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"““内容””"}]}""",
-            instruction = "点击‘内容’输入‘你好’",
-        )
-        assertNotNull(bypass)
-        assertTrue("nested quotes must not hide placeholder 内容", bypass!!.needsVision)
-        assertTrue(bypass.steps.isEmpty())
-
-        // Authorized literal with nested model quotes rewrites the actual PlannedStep text.
-        val authorizedNested = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"““你好””"}]}""",
-            instruction = "点击‘内容’输入‘你好’",
-        )
-        assertNotNull(authorizedNested)
-        assertFalse(authorizedNested!!.needsVision)
-        assertEquals(PlanAction.TYPE, authorizedNested.steps.single().action)
-        assertEquals("你好", authorizedNested.steps.single().text)
-
-        // 输入‘内容’ -> actual 内容 (model-added nested quotes stripped, authorized literal used).
-        val content = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"““内容””"}]}""",
-            instruction = "输入‘内容’",
-        )
-        assertNotNull(content)
-        assertFalse(content!!.needsVision)
-        assertEquals("内容", content.steps.single().text)
-
-        // Explicit 输入““内容”” -> 内容 with explicit inner quotes preserved.
-        val explicitQuotes = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = "输入““内容””",
-        )
-        assertNotNull(explicitQuotes)
-        assertFalse(explicitQuotes!!.needsVision)
-        assertEquals("“内容”", explicitQuotes.steps.single().text)
-        val explicitQuotesExact = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"““内容””"}]}""",
-            instruction = "输入““内容””",
-        )
-        assertNotNull(explicitQuotesExact)
-        assertFalse(explicitQuotesExact!!.needsVision)
-        assertEquals("“内容”", explicitQuotesExact.steps.single().text)
-
-        // Explicit 输入「"内容"」 preserves the ASCII quote literal.
-        val asciiQuotes = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = "输入「\"内容\"」",
-        )
-        assertNotNull(asciiQuotes)
-        assertFalse(asciiQuotes!!.needsVision)
-        assertEquals("\"内容\"", asciiQuotes.steps.single().text)
-
-        // 输入‘标准答案是8’ remains a normal literal type.
-        val answer = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"标准答案是8"}]}""",
-            instruction = "输入‘标准答案是8’",
-        )
-        assertNotNull(answer)
-        assertFalse(answer!!.needsVision)
-        assertEquals("标准答案是8", answer.steps.single().text)
     }
 
     // ------------------------------------------------------------------
@@ -1128,10 +1045,10 @@ class ReviewRound9RegressionTest {
         assertEquals("t_new", expiredResult)
         assertEquals(1, expiredSubmits)
 
-        // SQLite migration SQL (schema v10) is verifiable in JVM without Android SQLite runtime.
-        assertEquals(10, AppDatabaseSchema.VERSION)
+        // SQLite migration SQL (schema v12) is verifiable in JVM without Android SQLite runtime.
+        assertEquals(12, AppDatabaseSchema.VERSION)
         val migration = AppDatabaseSchema.migrationSql(oldVersion = 6)
-        assertEquals(4, migration.size)
+        assertEquals(9, migration.size)
         val ddl = migration.joinToString("\n")
         assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS mcp_idempotency"))
         listOf(
@@ -1143,17 +1060,32 @@ class ReviewRound9RegressionTest {
         assertTrue(ddl.contains("idx_mcp_idempotency_task"))
         assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS task_compensations"))
         assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS app_metadata"))
+        assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS context_state"))
+        assertTrue(ddl.contains("ALTER TABLE tasks ADD COLUMN continued_from_task_id TEXT"))
+        assertTrue(ddl.contains("ALTER TABLE tasks ADD COLUMN explore_tree TEXT"))
+        assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS task_memories"))
         val v7Migration = AppDatabaseSchema.migrationSql(oldVersion = 7)
-        assertEquals(3, v7Migration.size)
+        assertEquals(8, v7Migration.size)
         assertTrue(v7Migration.joinToString("\n").contains("ALTER TABLE mcp_idempotency ADD COLUMN terminal_json"))
         assertTrue(v7Migration.joinToString("\n").contains("task_compensations"))
         assertTrue(v7Migration.joinToString("\n").contains("app_metadata"))
+        assertTrue(v7Migration.joinToString("\n").contains("context_state"))
         val v8Migration = AppDatabaseSchema.migrationSql(oldVersion = 8)
-        assertEquals(3, v8Migration.size)
+        assertEquals(8, v8Migration.size)
         val v9Migration = AppDatabaseSchema.migrationSql(oldVersion = 9)
-        assertEquals(1, v9Migration.size)
+        assertEquals(6, v9Migration.size)
         assertTrue(v9Migration.joinToString("\n").contains("app_metadata"))
-        assertTrue(AppDatabaseSchema.migrationSql(oldVersion = 10).isEmpty())
+        assertTrue(v9Migration.joinToString("\n").contains("context_state"))
+        val v10Migration = AppDatabaseSchema.migrationSql(oldVersion = 10)
+        assertEquals(5, v10Migration.size)
+        assertTrue(v10Migration.joinToString("\n").contains("CREATE TABLE IF NOT EXISTS context_state"))
+        assertTrue(v10Migration.joinToString("\n").contains("ALTER TABLE tasks ADD COLUMN continued_from_task_id TEXT"))
+        val v11Migration = AppDatabaseSchema.migrationSql(oldVersion = 11)
+        assertEquals(3, v11Migration.size)
+        assertTrue(v11Migration.joinToString("\n").contains("ALTER TABLE tasks ADD COLUMN explore_tree TEXT"))
+        assertTrue(v11Migration.joinToString("\n").contains("CREATE TABLE IF NOT EXISTS task_memories"))
+        assertTrue(v11Migration.joinToString("\n").contains("idx_task_memories_key"))
+        assertTrue(AppDatabaseSchema.migrationSql(oldVersion = 12).isEmpty())
     }
 
     // ------------------------------------------------------------------

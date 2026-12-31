@@ -274,7 +274,7 @@ object AgentTools {
         ),
         ToolSpec(
             name = RouteBudgetPolicy.PLAN_TOOL,
-            description = "记录 1-5 条按可能性排序的探索路线（宿主最多尝试 3 条；每条路线连续 6 个动作没有新界面进展时会要求换路线；全局最多 30 个动作）。打开目标 App 看到首屏后调用；任务中可更新候选列表，但不会重置尝试次数、当前路线或已见界面/连续无进展计数。",
+            description = "记录 1-5 条按可能性排序的探索路线并按探索树记录每个界面的尝试（候选路线 1-5 条，无固定路线尝试次数或连续无进展次数上限；同一界面重复相同无效动作会被 exploration_edge_repeat 拒绝，界面无效尝试过多会被 exploration_node_exhausted 关闭，此时改用其他操作或调用 next_route(reason) 回溯切换路线；全部候选失败才以 route_budget_exhausted 结束；全局最多 30 个动作）。打开目标 App 看到首屏后调用；任务中可更新候选列表，但不会重置尝试次数、当前路线、探索树或已见界面。",
             parameters = schema(
                 required = listOf("routes"),
                 properties = mapOf(
@@ -290,7 +290,7 @@ object AgentTools {
         ),
         ToolSpec(
             name = RouteBudgetPolicy.NEXT_TOOL,
-            description = "当前路线明显走不通或收到 route_stall_limit 时调用：记录失败原因、放弃当前路线并切到下一条候选路线（清零当前路线的已见界面与连续无进展计数）。最多尝试 3 条路线，第 3 条失败后再调用或候选耗尽会以 route_budget_exhausted 结束并汇报已试/未试路线。",
+            description = "当前路线明显走不通或收到 exploration_edge_repeat / exploration_node_exhausted 时调用：记录失败原因、放弃当前路线并切到下一条未尝试的候选路线（探索树保留已访问界面与已尝试动作，不重置）。返回值会提示回溯到上一级/分叉界面需要按返回键的步数；所有候选路线都失败时以 route_budget_exhausted 结束并汇报已试/未试路线和探索树。",
             parameters = schema(
                 required = listOf("reason"),
                 properties = mapOf("reason" to stringProp("当前路线走不通的原因（简短文本）")),

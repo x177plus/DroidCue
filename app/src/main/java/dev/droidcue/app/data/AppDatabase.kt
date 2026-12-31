@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import dev.droidcue.app.agent.TaskMemoryCard
 import dev.droidcue.app.mcp.McpIdempotencyRecord
 import dev.droidcue.app.safety.AuditTargetPolicy
 import kotlinx.serialization.encodeToString
@@ -15,7 +16,21 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 internal object AppDatabaseSchema {
-    const val VERSION: Int = 10
+    const val VERSION: Int = 12
+    const val TASK_MEMORIES_TABLE_SQL: String =
+        "CREATE TABLE IF NOT EXISTS task_memories (" +
+            "id TEXT PRIMARY KEY, " +
+            "task_key TEXT NOT NULL, " +
+            "instruction TEXT NOT NULL, " +
+            "package_name TEXT NOT NULL DEFAULT '', " +
+            "payload_json TEXT NOT NULL, " +
+            "created_at INTEGER NOT NULL, " +
+            "updated_at INTEGER NOT NULL, " +
+            "last_used_at INTEGER, " +
+            "use_count INTEGER NOT NULL DEFAULT 0, " +
+            "expires_at INTEGER NOT NULL DEFAULT 0)"
+    const val TASK_MEMORIES_INDEX_SQL: String =
+        "CREATE INDEX IF NOT EXISTS idx_task_memories_key ON task_memories(task_key)"
     const val MCP_IDEMPOTENCY_TABLE_SQL: String =
         "CREATE TABLE IF NOT EXISTS mcp_idempotency (" +
             "idem_key TEXT PRIMARY KEY, " +
@@ -35,6 +50,11 @@ internal object AppDatabaseSchema {
         "CREATE TABLE IF NOT EXISTS app_metadata (" +
             "meta_key TEXT PRIMARY KEY, " +
             "meta_value TEXT NOT NULL)"
+    const val CONTEXT_STATE_TABLE_SQL: String =
+        "CREATE TABLE IF NOT EXISTS context_state (" +
+            "id INTEGER PRIMARY KEY CHECK (id = 1), " +
+            "payload_json TEXT NOT NULL, " +
+            "updated_at INTEGER NOT NULL)"
 
     fun migrationSql(oldVersion: Int): List<String> = buildList {
         if (oldVersion < 7) {
@@ -48,6 +68,15 @@ internal object AppDatabaseSchema {
         }
         if (oldVersion < 10) {
             add(APP_METADATA_TABLE_SQL)
+        }
+        if (oldVersion < 11) {
+            add(CONTEXT_STATE_TABLE_SQL)
+            add("ALTER TABLE tasks ADD COLUMN continued_from_task_id TEXT")
+        }
+        if (oldVersion < 12) {
+            add("ALTER TABLE tasks ADD COLUMN explore_tree TEXT")
+            add(TASK_MEMORIES_TABLE_SQL)
+            add(TASK_MEMORIES_INDEX_SQL)
         }
     }
 }
@@ -107,7 +136,9 @@ class AppDatabase(context: Context) :
                 workflow_version INTEGER,
                 handling TEXT NOT NULL DEFAULT 'ai',
                 session_id TEXT,
-                pending_verify INTEGER NOT NULL DEFAULT 0
+                pending_verify INTEGER NOT NULL DEFAULT 0,
+                continued_from_task_id TEXT,
+                explore_tree TEXT
             )
             """.trimIndent()
         )
@@ -216,6 +247,8 @@ class AppDatabase(context: Context) :
         createMcpIdempotencyTable(db)
         createTaskCompensationsTable(db)
         db.execSQL(AppDatabaseSchema.APP_METADATA_TABLE_SQL)
+        createContextStateTable(db)
+        createTaskMemoriesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -252,6 +285,23 @@ class AppDatabase(context: Context) :
         if (oldVersion < 10) {
             db.execSQL(AppDatabaseSchema.APP_METADATA_TABLE_SQL)
         }
+        if (oldVersion < 11) {
+            createContextStateTable(db)
+            db.execSQL("ALTER TABLE tasks ADD COLUMN continued_from_task_id TEXT")
+        }
+        if (oldVersion < 12) {
+            db.execSQL("ALTER TABLE tasks ADD COLUMN explore_tree TEXT")
+            createTaskMemoriesTable(db)
+        }
+    }
+
+    private fun createContextStateTable(db: SQLiteDatabase) {
+        db.execSQL(AppDatabaseSchema.CONTEXT_STATE_TABLE_SQL)
+    }
+
+    private fun createTaskMemoriesTable(db: SQLiteDatabase) {
+        db.execSQL(AppDatabaseSchema.TASK_MEMORIES_TABLE_SQL)
+        db.execSQL(AppDatabaseSchema.TASK_MEMORIES_INDEX_SQL)
     }
 
     private fun createMcpIdempotencyTable(db: SQLiteDatabase) {
@@ -586,6 +636,8 @@ class AppDatabase(context: Context) :
                     put("handling", task.handling)
                     put("session_id", task.sessionId)
                     put("pending_verify", if (task.pendingVerify) 1 else 0)
+                    put("continued_from_task_id", task.continuedFromTaskId)
+                    put("explore_tree", task.exploreTree)
                 }
                 if (preservePersistedCancelled) {
                     val updated = db.update("tasks", values, "id = ?", arrayOf(task.id))
@@ -686,6 +738,8 @@ class AppDatabase(context: Context) :
             handling = cursorString(c, "handling") ?: "ai",
             sessionId = cursorString(c, "session_id"),
             pendingVerify = cursorInt(c, "pending_verify") != 0,
+            continuedFromTaskId = cursorString(c, "continued_from_task_id"),
+            exploreTree = cursorString(c, "explore_tree"),
         )
     }
 
@@ -1394,6 +1448,160 @@ class AppDatabase(context: Context) :
     @Synchronized
     fun currentDataEpoch(): Long = readPersistedDataEpoch() ?: 0L
 
+    /** Persists the single fused context snapshot row (bounded JSON, overwritten each update). */
+    @Synchronized
+    fun saveContextState(payloadJson: String, updatedAt: Long) {
+        val values = ContentValues().apply {
+            put("id", 1)
+            put("payload_json", payloadJson)
+            put("updated_at", updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("context_state", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun loadContextState(): Pair<String, Long>? {
+        readableDatabase.rawQuery(
+            "SELECT payload_json, updated_at FROM context_state WHERE id = 1",
+            null,
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val payload = if (c.isNull(0)) null else c.getString(0)
+            if (payload.isNullOrBlank()) return null
+            return payload to c.getLong(1)
+        }
+    }
+
+    @Synchronized
+    fun clearContextState() {
+        writableDatabase.delete("context_state", "id = 1", null)
+    }
+
+    private fun pruneExpiredTaskMemoriesLocked(db: SQLiteDatabase, now: Long) {
+        db.delete("task_memories", "expires_at > 0 AND expires_at < ?", arrayOf(now.toString()))
+    }
+
+    /** P2: lightweight non-expired task-memory metadata (no payload_json decode). */
+    @Synchronized
+    fun listTaskMemorySummaries(now: Long = System.currentTimeMillis()): List<TaskMemorySummary> {
+        val db = writableDatabase
+        pruneExpiredTaskMemoriesLocked(db, now)
+        val out = mutableListOf<TaskMemorySummary>()
+        db.rawQuery(
+            "SELECT id, instruction, package_name, expires_at, updated_at, last_used_at, use_count " +
+                "FROM task_memories WHERE expires_at = 0 OR expires_at >= ? " +
+                "ORDER BY COALESCE(last_used_at, updated_at) DESC LIMIT 80",
+            arrayOf(now.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += TaskMemorySummary(
+                    id = c.getString(0) ?: continue,
+                    instruction = c.getString(1).orEmpty(),
+                    packageName = c.getString(2).orEmpty(),
+                    expiresAt = c.getLong(3),
+                    updatedAt = c.getLong(4),
+                    lastUsedAt = if (c.isNull(5)) null else c.getLong(5),
+                    useCount = c.getInt(6),
+                )
+            }
+        }
+        return out
+    }
+
+    /** Loads one memory card's full payload (only for the already-matched card). */
+    @Synchronized
+    fun getTaskMemory(id: String): TaskMemoryCard? {
+        val payload = readableDatabase.rawQuery(
+            "SELECT payload_json FROM task_memories WHERE id = ?",
+            arrayOf(id),
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return null
+        return runCatching { AppJson.decodeFromString(TaskMemoryCard.serializer(), payload) }.getOrNull()
+    }
+
+    /** P2: active (non-expired) task memory cards, most recently used first; expired rows are pruned. */
+    @Synchronized
+    fun listTaskMemories(now: Long = System.currentTimeMillis()): List<TaskMemoryCard> {
+        val db = writableDatabase
+        pruneExpiredTaskMemoriesLocked(db, now)
+        val out = mutableListOf<TaskMemoryCard>()
+        db.rawQuery(
+            "SELECT payload_json FROM task_memories WHERE expires_at = 0 OR expires_at >= ? " +
+                "ORDER BY COALESCE(last_used_at, updated_at) DESC LIMIT 80",
+            arrayOf(now.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val payload = c.getString(0) ?: continue
+                runCatching { AppJson.decodeFromString(TaskMemoryCard.serializer(), payload) }
+                    .getOrNull()
+                    ?.let { out += it }
+            }
+        }
+        return out
+    }
+
+    /** P2: upsert one memory card per normalized task key, preserving identity and usage stats. */
+    @Synchronized
+    fun saveTaskMemory(card: TaskMemoryCard) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var merged = card
+            db.rawQuery(
+                "SELECT id, created_at, last_used_at, use_count FROM task_memories WHERE task_key = ? " +
+                    "ORDER BY updated_at DESC LIMIT 1",
+                arrayOf(card.taskKey),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    merged = merged.copy(
+                        id = c.getString(0),
+                        createdAt = c.getLong(1),
+                        lastUsedAt = if (c.isNull(2)) null else c.getLong(2),
+                        useCount = c.getInt(3),
+                    )
+                }
+            }
+            pruneExpiredTaskMemoriesLocked(
+                db,
+                merged.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            )
+            db.delete("task_memories", "task_key = ?", arrayOf(card.taskKey))
+            val values = ContentValues().apply {
+                put("id", merged.id)
+                put("task_key", merged.taskKey)
+                put("instruction", merged.instruction)
+                put("package_name", merged.packageName)
+                put("payload_json", AppJson.encodeToString(TaskMemoryCard.serializer(), merged))
+                put("created_at", merged.createdAt)
+                put("updated_at", merged.updatedAt)
+                put("last_used_at", merged.lastUsedAt)
+                put("use_count", merged.useCount)
+                put("expires_at", merged.expiresAt)
+            }
+            db.insertWithOnConflict("task_memories", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bump()
+    }
+
+    @Synchronized
+    fun touchTaskMemory(id: String, now: Long) {
+        val db = writableDatabase
+        val payload = db.rawQuery("SELECT payload_json FROM task_memories WHERE id = ?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: return
+        val card = runCatching { AppJson.decodeFromString(TaskMemoryCard.serializer(), payload) }.getOrNull() ?: return
+        val updated = card.copy(lastUsedAt = now, useCount = card.useCount + 1)
+        val values = ContentValues().apply {
+            put("payload_json", AppJson.encodeToString(TaskMemoryCard.serializer(), updated))
+            put("last_used_at", now)
+            put("use_count", updated.useCount)
+        }
+        db.update("task_memories", values, "id = ?", arrayOf(id))
+        bump()
+    }
+
     private fun readMetaLongLocked(db: SQLiteDatabase, key: String): Long? =
         db.rawQuery(
             "SELECT meta_value FROM app_metadata WHERE meta_key = ?",
@@ -1406,7 +1614,7 @@ class AppDatabase(context: Context) :
         var newEpoch = 0L
         db.beginTransaction()
         try {
-            listOf("tasks", "task_steps", "workflows", "workflow_versions", "runs", "run_steps", "audit_logs", "record_segments", "live_sessions", "mcp_task_aliases", "mcp_idempotency", "task_compensations").forEach {
+            listOf("tasks", "task_steps", "workflows", "workflow_versions", "runs", "run_steps", "audit_logs", "record_segments", "live_sessions", "mcp_task_aliases", "mcp_idempotency", "task_compensations", "context_state", "task_memories").forEach {
                 db.delete(it, null, null)
             }
             newEpoch = (readMetaLongLocked(db, DATA_EPOCH_KEY) ?: 0L) + 1L

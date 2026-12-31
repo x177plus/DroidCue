@@ -7,7 +7,11 @@ import dev.droidcue.app.accessibility.pageContextEvidence
 import dev.droidcue.app.safety.ScreenAccessPolicy
 
 internal sealed interface ScreenContinuityResult {
-    data class Same(val snapshot: UiSnapshot) : ScreenContinuityResult
+    data class Same(
+        val snapshot: UiSnapshot,
+        /** True when structural tolerance was used for a live-changing but skeleton-stable page. */
+        val structuralDynamic: Boolean = false,
+    ) : ScreenContinuityResult
     data class Stale(val packageName: String = "", val fingerprint: String = "") : ScreenContinuityResult
     data class Blocked(val packageName: String, val code: String, val message: String) : ScreenContinuityResult
 }
@@ -65,11 +69,13 @@ internal object ScreenContinuityPolicy {
             contextFingerprint(expected, contextTarget) ==
                 contextFingerprint(current, contextTarget)
         }
-        return if (sameWindow && sameContent && sameContext) {
-            ScreenContinuityResult.Same(current)
-        } else {
-            ScreenContinuityResult.Stale(current.packageName, current.fingerprint)
+        if (sameWindow && sameContent && sameContext) {
+            return ScreenContinuityResult.Same(
+                current,
+                structuralDynamic = dynamicMode && !current.dynamicContent,
+            )
         }
+        return ScreenContinuityResult.Stale(current.packageName, current.fingerprint)
     }
 
     private fun contextFingerprint(snapshot: UiSnapshot, target: ElementTargetSpec?): String =

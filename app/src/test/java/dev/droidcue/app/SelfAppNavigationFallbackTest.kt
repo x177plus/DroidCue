@@ -41,8 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Regression for self-app navigation fallback:
- * - runTextPlan on CODE_SELF_APP hands off to the visual loop instead of failing immediately.
- * - The visual loop SELF snapshot prompt explicitly tells the model to navigate away with
+ * - A task started on DroidCue's own UI enters the visual loop directly (no text-planning call)
+ *   and receives the SELF snapshot prompt telling the model to navigate away with
  *   launch_app/open_url/press_key(home/back).
  * - Pressing home/back from the synthetic SELF snapshot is allowed without reading the self UI,
  *   while tap/input on the self snapshot remains blocked by the self-app guard.
@@ -180,14 +180,12 @@ class SelfAppNavigationFallbackTest {
     }
 
     private class ScriptedProvider(
-        private val plan: String? = null,
         private val decisions: List<ModelDecision>,
     ) : ModelProvider {
         override val displayName: String = "scripted"
         private val decideIndex = AtomicInteger(0)
-        private val planDelivered = AtomicInteger(0)
         val decideTurns = CopyOnWriteArrayList<ModelTurn>()
-        val completePrompts = CopyOnWriteArrayList<String>()
+        val completeCalls = AtomicInteger(0)
 
         override suspend fun decide(
             systemPrompt: String,
@@ -208,9 +206,8 @@ class SelfAppNavigationFallbackTest {
             maxOutputTokens: Int?,
             onDelta: ((String) -> Unit)?,
         ): String {
-            completePrompts += userPrompt
-            planDelivered.incrementAndGet()
-            return plan ?: error("unexpected text plan call")
+            completeCalls.incrementAndGet()
+            error("unexpected text plan call")
         }
     }
 
@@ -295,9 +292,8 @@ class SelfAppNavigationFallbackTest {
     }
 
     @Test
-    fun textPlanSelfAppBlockFallsBackToVisualSelfPromptAndNavigatesHome() = runBlocking {
+    fun selfAppScreenEntersVisualLoopDirectlyWithoutTextPlanAndNavigatesHome() = runBlocking {
         val provider = ScriptedProvider(
-            plan = """{"needs_vision":false,"reason":"","steps":[{"action":"tap","target":"搜索","role":"button"}]}""",
             decisions = listOf(
                 pressKey("home"),
                 finish("已回到可用界面", "设置"),
@@ -307,15 +303,15 @@ class SelfAppNavigationFallbackTest {
 
         val outcome = agent.run("搜索示例游戏", callbacks())
 
-        assertTrue("self-app text plan must fall back and finish, got: $outcome", outcome is AgentOutcome.Success)
+        assertTrue("visual-first self-app task must finish, got: $outcome", outcome is AgentOutcome.Success)
         assertEquals(1, service.keys.size)
         assertEquals("home", service.keys.first())
         assertEquals(0, service.tapAttempts.get())
-        assertTrue("visual loop must have been entered after text plan SELF_APP fallback",
-            provider.decideTurns.isNotEmpty())
+        assertEquals("no screenshot-free text plan may run", 0, provider.completeCalls.get())
+        assertEquals("first request must be the visual decision", 2, provider.decideTurns.size)
         val first = provider.decideTurns.first()
-        assertTrue("fallback note must name DroidCue self UI safety",
-            first.instruction.contains("DroidCue 自身界面"))
+        assertTrue("first request must carry the original instruction",
+            first.instruction.contains("搜索示例游戏"))
         assertTrue("SELF snapshot prompt must tell the model to navigate away",
             first.hostState.orEmpty().contains("DroidCue 自身界面") &&
                 first.hostState.orEmpty().contains("press_key") &&
@@ -329,7 +325,6 @@ class SelfAppNavigationFallbackTest {
     @Test
     fun selfSnapshotStillRejectsTapOnDroidCueOwnUi() = runBlocking {
         val provider = ScriptedProvider(
-            plan = """{"needs_vision":false,"reason":"","steps":[{"action":"tap","target":"搜索","role":"button"}]}""",
             decisions = listOf(
                 ModelDecision(
                     null,

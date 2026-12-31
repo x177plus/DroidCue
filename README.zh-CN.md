@@ -23,12 +23,15 @@
 
 DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下达任务，App 通过无障碍服务读取当前界面与截图，调用你自己配置的多模态模型完成识屏、决策与点击/输入/滑动，并在发送、支付、删除等关键动作前请你确认。手机本身即为执行端，同时提供 MCP 远程任务接口、网页控制台、实时会话（Live）与可确定性重放的自动化流程。
 
+DroidCue 是面向 Android 的[开源 OpenAI Skydive 替代方案](https://openai.com/index/meet-skydive)：悬浮控制条与实时交互思路受 Skydive 启发，是基于 Android 无障碍能力的独立实现，与 OpenAI 无关联。
+
 > **实验性说明**
 >
 > DroidCue 目前仍处于实验性阶段。不同厂商、Android 版本、App 界面变化、模型表现以及无障碍能力限制，都可能导致操作失败、行为异常或出现 Bug。请谨慎测试，避免在无人看管的情况下执行高风险操作。遇到问题时，欢迎到 [GitHub Issues](https://github.com/x177plus/DroidCue/issues) 反馈，并附上设备型号、Android 版本、DroidCue 版本、复现步骤以及相关日志或截图。
 
 > 文档语言：[简体中文](README.zh-CN.md) · [English](README.md)  
-> 官网：[app.177.plus/DroidCue](https://app.177.plus/DroidCue/)
+> 官网：[app.177.plus/DroidCue](https://app.177.plus/DroidCue/)  
+> 下载：[GitHub Releases](https://github.com/x177plus/DroidCue/releases) · [gh-proxy 镜像](https://gh-proxy.com/https://github.com/x177plus/DroidCue/releases)
 
 ![DroidCue 能力一览：输入、手机端 Agent Core、输出与安全边界](./assets/diagrams/capabilities.zh.png)
 
@@ -43,11 +46,13 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 - 模型接入：OpenAI-compatible Chat Completions、Anthropic Messages、Google Gemini；支持图片输入、SSE 流式输出、工具调用与思考模式。API Key 通过 Android Keystore AES-GCM 加密保存。
 - Agent Loop：最多 30 步 / 10 分钟；支持单批多工具顺序执行、批内新鲜快照与 `snapshot_stale` 处理；普通步骤动作派发成功即完成，仅显式配置的后置校验（`expect`）才验证，最后一步不做回读；`LoopGuard` 拦截重复动作、无界面变化与循环模式。
 - 工具集合：`tap`、`long_press`、`type`、`clear_text`、`scroll`、`swipe`、`press_key`、`launch_app`（包名或应用显示名）、`open_url`、`wait_for`、`wait`、`set_toggle`、`repeat`、`overlay_control`、`plan_routes`、`next_route`、`finish`。
-- 打开应用校验：`launch_app` 与点击桌面图标后会按显式包名，或按应用标签包含关系校验前台应用（如「浏览器」匹配「华为浏览器」）；「打开第二个应用」这类未给出应用名的请求在前台切换后直接结束，不猜测、不循环重试。
-- 复杂指令：支持顺序复合指令、按屏幕任务说明/题目规划步骤、读题后在输入框填答案；未提供步骤的签到类任务可按应用名打开，并用有界路线预算边试边看（最多 3 条路线；每条路线无固定步数上限，连续 6 个动作无新界面进展才要求换路线；全局仍受 30 动作 / 10 分钟约束）。
+- 打开应用校验：`launch_app` 与点击桌面图标后会按显式包名，或按应用标签包含关系校验前台应用（如「浏览器」匹配「华为浏览器」）；「打开第二个应用」这类未给出应用名的请求在前台切换后直接结束，不猜测、不循环重试。桌面图标优先使用真实坐标点击（部分 ROM 桌面无障碍 `ACTION_CLICK` 会返回成功但不会启动应用）。
+- 复杂指令：支持顺序复合指令、按屏幕任务说明/题目规划步骤、读题后在输入框填答案；未提供步骤的签到类任务可按应用名打开，并由宿主用**探索树**边试边看（`plan_routes` 给出候选路线，`next_route` 记录死路并提示回溯到上一级界面）。不再有固定路线次数或连续无进展次数上限：每个界面节点记录已尝试动作，同一界面重复相同无效动作会在派发前被拒绝（`exploration_edge_repeat`），同一界面尝试过多不同操作会被关闭（`exploration_node_exhausted`），全部候选路线失败才以 `route_budget_exhausted` 结束；全局仍受 30 动作 / 10 分钟约束。
+- 任务记忆与探索记录：成功的独立任务在产生可重放步骤后会保存一张本地记忆卡（归一化指令、目标应用、成功步骤路线、失败分支；90 天有效；不保存截图或原始页面文本）。下次遇到匹配指令时先弹窗确认是否复用已记录路线（作为参考提示注入）；拒绝或超时则正常重新探索。操作记录详情会展示探索树（成功路径与失败/无变化分支）。
 - 本机应用优先：天气、闹钟、日历、计算器、备忘录、联系人、短信、音乐、导航等能用本机应用完成的需求优先使用系统/已安装应用，不默认打开浏览器搜索。
 - 语言设置：默认跟随系统；可在设置中选择「跟随系统 / 简体中文 / English」；启动页、设置页与全部 Compose 界面即时切换，无需重启。
-- 悬浮控制条：任务/实时指令运行时常驻顶部，显示状态与进度；支持上滑收起为屏幕边缘细条、点击展开；自身悬浮窗通过 `overlay_control` 控制，不依赖手势拖动。
+- 悬浮控制条：任务/实时指令运行时常驻顶部，显示状态与进度；支持上滑收起为屏幕边缘细条、点击展开；自身悬浮窗通过 `overlay_control` 控制，不依赖手势拖动。任务失败或终止时短暂显示简化的失败原因（完整信息保留在记录页）。
+- 悬浮窗文字区手动输入：点击悬浮窗中间的文字显示区域后，悬浮条本身直接切换为内联输入框（不打开额外弹窗，也不显示占位文字）；输入期间当前任务会在步骤间暂停、实时语音输入也会暂停，发送后按实时指令语义处理（追加、切换新任务或开始新任务），实时会话进行中则直接发送给模型。
 
 ![一条任务怎么跑：混合感知、模型决策、安全网关、本机执行与回读验证](./assets/diagrams/task-flow.zh.png)
 
@@ -55,6 +60,7 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 
 - 本地推理：ONNX Runtime Android + PP-OCRv6 Small（约 30 MB，首次使用按需下载并校验字节数与 SHA-256）。
 - 触发：界面树缺失或文本稀疏、工作流目标缺失与离线校验时，将 OCR 结果作为 `source="ocr"` 元素融合进快照；OCR 元素支持点击/长按，输入/清空与开关状态仍以界面树为准。
+- 确认策略：OCR/视觉识别出的普通文字点击（含游戏等无界面树的画布页面）不再因为无法匹配界面树而强制确认；识别文本命中支付、发送、删除、安全等风险词时仍由安全网关要求确认。
 - 安全边界不变：硬保护 App、敏感 App、密码/验证码页面、`FLAG_SECURE` 不截图不 OCR；截图不落盘。
 
 ### 实时指令
@@ -107,7 +113,8 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 - 普通敏感 App（银行、支付、钱包、密码管理器）默认禁止读取与操作。
 - 密码/验证码页面、系统权限/安装弹窗、锁屏凭据页均暂停自动化并交由用户处理；不读取不输入验证码与密码。
 - 提示注入防护：屏幕文本、网页、通知均为不可信数据，不得改变规则或绕过安全边界；为完成用户明确目标可按需读题/参考屏幕说明。
-- 控制确认：支付、删除始终确认；发送、修改设置、安全类操作可按设置放宽。输入框聚焦与输入本身不确认。
+- 控制确认：支付、删除始终确认；发送、修改设置、安全类操作可按设置放宽。输入框聚焦与输入本身不确认；视觉/OCR 普通点击不因缺少界面树目标而确认。
+- 确认交互：确认只在顶部悬浮窗内完成，悬浮窗确认条仅保留「拒绝 / 允许」，不会自动跳转到 DroidCue，也不再用全屏通知拉起应用。
 - DroidCue 自身界面：页面可像普通应用一样读取和操作（包括按钮与设置）；涉及密钥/凭据的操作（API Key、Bearer Token、网页访问码、密码/锁屏凭据的显示/复制/刷新/输入）会被拒绝并隐藏，只有绝对危险操作才需要额外确认。
 - 数据最小化：不保存原始音频与默认截图；API Key、MCP Token、锁屏凭据用 Keystore AES-GCM 加密；提供一键清除本地数据。
 - 停止机制：通知栏、运行页、悬浮窗、实时指令终止词、从其他应用返回 DroidCue、MCP、网页均可取消并记录来源。
@@ -117,7 +124,7 @@ DroidCue 是一台“听你说话的 Android 手机”：用文字或语音下�
 - 记录页：全部/已完成/已终止/需确认/失败/片段筛选、日期分组、实际步骤流、语音转写、重复块迭代路径、AI 修复标记与「另存为草稿」。
 - 设置页顺序：运行前自检 → 语音与实时指令 → 模型 → 实时会话（Live）→ 界面文字识别（OCR）→ 锁屏与自动解锁 → 安全与保护 → 远程连接（MCP）→ 网页控制台 → **语言** → **版本更新** → 数据与隐私。
 - 语言区块位于网页控制台下方，选项为「跟随系统 / 简体中文 / English」，默认跟随系统。
-- 版本更新：从 [GitHub Releases](https://github.com/x177plus/DroidCue/releases) 获取最新版本，显示当前版本、更新说明与安装包大小；下载到应用缓存后校验包名、版本与签名，再打开系统安装器；Release tag `vX.Y.Z` 应与 APK 版本一致。
+- 版本更新：从 [GitHub Releases](https://github.com/x177plus/DroidCue/releases) 获取最新版本，GitHub API 不可用或限流时自动改用 [gh-proxy](https://gh-proxy.com/) 代理的 GitHub API；显示当前版本、更新说明与安装包大小；下载到应用缓存（优先 GitHub 直链，失败或过慢时切换 gh-proxy）后校验包名、版本与签名，再打开系统安装器；Release tag `vX.Y.Z` 应与 APK 版本一致。Gitee 仅作为 ≤v0.0.3 老版本更新的过渡镜像，待老版本覆盖后退役。
 - 数据与隐私：本地保存操作记录、流程草稿与历史快照、脱敏审计；不保存原始音频；可清除所有本地数据。
 
 ## 构建
@@ -160,10 +167,10 @@ $env:JAVA_HOME = "D:\Program Files\Android\Android Studio\jbr"
 ## 更新应用
 
 1. 打开「设置 → 版本更新」，点「检查更新」。
-2. App 从 GitHub Releases 获取最新版本，与当前版本比较，并显示更新说明与安装包大小。
-3. 点「下载更新」；APK 下载到应用缓存，并校验包名、版本与签名。
+2. App 从 GitHub Releases 获取最新版本（GitHub API 不可用或限流时通过 gh-proxy 代理访问 GitHub API），与当前版本比较，并显示更新说明与安装包大小。
+3. 点「下载更新」；APK 下载到应用缓存（优先 GitHub 直链，失败或太慢时切换 gh-proxy），并校验包名、版本与签名。
 4. 点「安装更新」。首次安装时 Android 会要求允许 DroidCue「安装未知应用」；授权后返回 DroidCue，会自动打开系统安装器。
-5. 维护者发布约定：创建 `vX.Y.Z` 格式的 GitHub Release，确保与应用 `versionName` 一致（首个版本为 `v0.0.1`），附带 `.apk` 资产（优先 `app-release.apk`），并递增 `versionCode`。没有 `.apk` 资产的 Release 会提示不可下载。
+5. 维护者发布约定：创建 `vX.Y.Z` 格式的 GitHub Release，确保与应用 `versionName` 一致（首个版本为 `v0.0.1`），从下一个版本起附带名为 `DroidCue-vX.Y.Z-arm64.apk` 的 `.apk` 资产（上传时把构建出的 `app-release.apk` 改成该文件名；v0.0.1–v0.0.3 用的是 `app-release.apk`，应用内更新仍兼容），并递增 `versionCode`。没有 `.apk` 资产的 Release 会提示不可下载。应用内更新不再使用 Gitee，新版本只走 GitHub / gh-proxy；过渡期仍需用 `node scripts/release-gitee.mjs --tag vX.Y.Z --apk app/build/outputs/apk/release/app-release.apk --notes-file <说明>` 向 Gitee 发布只保留最新版本 APK 附件的 Release（需要 `GITEE_TOKEN`；向 Gitee `master` 推 `HEAD` 快照，Gitee 上只保留最新 Release），以兼容 ≤v0.0.3 老版本内置的 Gitee 回退；待老版本用户覆盖后再退役该脚本与 Gitee 镜像。
 
 ## 验证
 
@@ -188,6 +195,7 @@ $env:JAVA_HOME = "D:\Program Files\Android\Android Studio\jbr"
 ## 社区与致谢
 
 - [LINUX DO](https://linux.do) —— 新的理想型社区，Where possible begins。
+- [OpenAI Skydive](https://openai.com/index/meet-skydive) —— DroidCue 的悬浮控制条与实时交互思路受到该桌面端操控界面的启发。DroidCue 是独立项目，与 OpenAI 无关联。
 
 ## 许可证
 

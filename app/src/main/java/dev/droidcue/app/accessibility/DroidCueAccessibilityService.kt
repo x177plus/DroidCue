@@ -25,6 +25,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.droidcue.app.DroidCueApp
 import dev.droidcue.app.agent.AgentLoopPolicy
+import dev.droidcue.app.agent.CanvasTapPolicy
 import dev.droidcue.app.agent.DroidCueDiag
 import dev.droidcue.app.data.Selector
 import dev.droidcue.app.execution.ActionDispatchBoundary
@@ -93,6 +94,10 @@ open class DroidCueAccessibilityService : AccessibilityService() {
     private val tapMarker by lazy { TapMarkerOverlay(this) }
     @Volatile private var lastPackage: String? = null
     @Volatile private var connected: Boolean = false
+    /** Bounded recent foreground app ring (own package/IME/system dialogs filtered). */
+    private val foregroundHistory = dev.droidcue.app.context.ContextForegroundHistory(maxSize = 4)
+    /** Latest captured page fingerprint for context pageKey freshness. */
+    @Volatile private var lastPageFingerprint: String = ""
     private val userInteractionTracker = UserInteractionTracker()
     /** Throttled accessibility event counters (package|eventType|contentChangeTypes) for diagnostics. */
     private val eventDiagCounts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
@@ -173,6 +178,7 @@ open class DroidCueAccessibilityService : AccessibilityService() {
             eventPackage?.let { pkg ->
                 if (windowChangeEvent || lastPackage == null) {
                     lastPackage = pkg
+                    foregroundHistory.record(pkg, packageName)
                 }
             }
         }
@@ -688,6 +694,7 @@ open class DroidCueAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: lastPackage ?: ""
         val ownUi = pkg == packageName
         val burstAtCaptureStart = contentEventNoisePolicy.isBurstActive(pkg, nowElapsed())
+        val recentNoiseAtCaptureStart = contentEventNoisePolicy.isRecentlyActive(pkg, nowElapsed())
         val rawContentAtStart = rawContentEventCounter.get()
         if (ProtectedApps.isHardProtected(pkg)) {
             return@withContext CaptureResult.Blocked(pkg, "protected_app", "微信（$pkg）在硬保护名单中，不读取、不截图、不操作")
@@ -810,10 +817,16 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 return@withContext CaptureResult.Error(CaptureConsistencyPolicy.REASON_VERSION_CHANGED)
             }
             val shotStart = nowElapsed()
-            val shot = takeScreenshotSafe(screenshotMaxSide, deadlineElapsedMs)
+            val effectiveMaxSide = CanvasTapPolicy.resolveScreenshotMaxSide(
+                requestedMaxSide = screenshotMaxSide,
+                elements = elements,
+                screenWidth = metrics.first,
+                screenHeight = metrics.second,
+            )
+            val shot = takeScreenshotSafe(effectiveMaxSide, deadlineElapsedMs)
             DroidCueDiag.log(
                 "shot_result kind=${shot::class.simpleName} waitMs=${nowElapsed() - shotStart} " +
-                    "pkg=$pkg elems=${elements.size}",
+                    "pkg=$pkg elems=${elements.size} maxSide=$effectiveMaxSide",
             )
             when (shot) {
                 is ScreenshotOutcome.Ok -> {
@@ -908,9 +921,15 @@ open class DroidCueAccessibilityService : AccessibilityService() {
         val id = "A" + (snapshotCounter.incrementAndGet() and 0xFFFFFF).toString(16).uppercase().padStart(6, '0')
         val (snapshotWidth, snapshotHeight) = orientSnapshotSize(metrics.first, metrics.second, imageW, imageH)
         val animationObservedDuringCapture = rawContentEventCounter.get() - rawContentAtStart >= 3
+        val contentChangedDuringCapture = rawContentEventCounter.get() != rawContentAtStart
+        val windowChangedDuringCapture = windowChangeCounter.get() != startWindowVersion
         val dynamicContent = burstAtCaptureStart ||
             contentEventNoisePolicy.isBurstActive(pkg, nowElapsed()) ||
-            (animationObservedDuringCapture && windowChangeCounter.get() == startWindowVersion)
+            (animationObservedDuringCapture && !windowChangedDuringCapture)
+        val motionObserved = dynamicContent ||
+            recentNoiseAtCaptureStart ||
+            contentChangedDuringCapture ||
+            windowChangedDuringCapture
         if (dynamicContent) {
             for (index in elements.indices) {
                 val item = elements[index]
@@ -922,6 +941,8 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        val pageFingerprint = fingerprintOf(pkg, elements)
+        lastPageFingerprint = pageFingerprint
         CaptureResult.Ok(
             UiSnapshot(
                 id = id,
@@ -933,7 +954,7 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 timestamp = System.currentTimeMillis(),
                 elements = elements,
                 pageText = pageText,
-                fingerprint = fingerprintOf(pkg, elements),
+                fingerprint = pageFingerprint,
                 busy = busy,
                 hasSensitiveField = hasSensitive,
                 screenshotBase64 = imageBase64,
@@ -950,10 +971,19 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 windowIdentity = windowIdentity,
                 windowsReadOk = visibleWindows.readOk,
                 dynamicContent = dynamicContent,
+                unsettled = motionObserved,
                 hasSecretControls = selfSecretControls,
             )
         )
     }
+
+    /**
+     * Whether the engine should do one short bounded micro-probe after this capture. Only a
+     * one-off unsettled observation qualifies; sustained dynamic pages never settle and keep
+     * their existing structural dispatch policy. Fake services in tests can override to false.
+     */
+    open fun shouldProbeMotion(snapshot: UiSnapshot): Boolean =
+        SnapshotMotionPolicy.needsProbe(snapshot)
 
     /**
      * H6 (fourth review): reads the CURRENT live window identity for [expectedPackage] right at
@@ -2431,7 +2461,14 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 )
             }
             val root = rootInActiveWindow ?: return@withContext ActionResult.Failure("当前没有可操作窗口")
-            val node = when (val lookup = resolveNodeForElement(root, element)) {
+            val allowMovedTarget = guard?.allowMovedTarget == true
+            val node = when (
+                val lookup = resolveWithSpec(
+                    root,
+                    ElementTargetResolver.specOf(element),
+                    allowBoundsChange = allowMovedTarget,
+                )
+            ) {
                 is NodeLookup.Found -> lookup.node
                 NodeLookup.NotFound -> return@withContext ActionResult.Failure(
                     "snapshot_stale：目标元素不存在或已变化，未执行动作", stale = true,
@@ -2448,15 +2485,32 @@ open class DroidCueAccessibilityService : AccessibilityService() {
             if (rect.width() <= 0 || rect.height() <= 0) {
                 return@withContext ActionResult.Failure("snapshot_stale：目标元素没有可点击区域", stale = true)
             }
-            if (!preferGesture && ApprovedTargetPolicy.approvedActionableIndices(
-                    nodeChain(node).specs, approvedTargets, longPress = false,
+            // Ordinary fast-dispatch from an unsettled/animated observation may follow the SAME
+            // semantic node to its live rectangle; all approval/gesture point constraints are
+            // rebased to that live rectangle. Ambiguous/missing semantic matches keep old bounds
+            // and fail closed below.
+            val approvalTargets = if (allowMovedTarget) {
+                ApprovedTargetPolicy.rebaseApprovedToLive(
+                    nodeChain(node).specs,
+                    approvedTargets,
+                )
+            } else {
+                approvedTargets
+            }
+            // Some OEM launchers (e.g. vivo/Origin) report ACTION_CLICK success on app icons but do
+            // not launch the activity. A real touch at the element center launches correctly.
+            val launcherIconTap = secureState == SecureScreenState.ALLOWED &&
+                element.clickable && element.label.isNotBlank() &&
+                isHomeLauncherPackage(element.packageName)
+            if (!preferGesture && !launcherIconTap && ApprovedTargetPolicy.approvedActionableIndices(
+                    nodeChain(node).specs, approvalTargets, longPress = false,
                 ).isEmpty() && !(gestureApproved && secureState == SecureScreenState.ALLOWED)
             ) {
                 return@withContext ActionResult.Failure(
                     "snapshot_stale：目标控件与批准对象不一致，未执行动作", stale = true,
                 )
             }
-            if (preferGesture) {
+            if (preferGesture || launcherIconTap) {
                 if (secureState != SecureScreenState.ALLOWED) {
                     return@withContext ActionResult.Failure(
                         if (secureState == SecureScreenState.SECURE_BLOCKED) "FLAG_SECURE 页面禁止坐标手势，未执行动作"
@@ -2464,8 +2518,8 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                     )
                 }
                 val tapKind = if (element.checkable) PointActionKind.TOGGLE else PointActionKind.TAP
-                if (!gestureApproved ||
-                    !pointMatchesApproved(rect.exactCenterX(), rect.exactCenterY(), approvedTargets, tapKind)
+                if ((!gestureApproved && !launcherIconTap) ||
+                    !pointMatchesApproved(rect.exactCenterX(), rect.exactCenterY(), approvalTargets, tapKind)
                 ) {
                     return@withContext ActionResult.Failure(
                         "snapshot_stale：坐标落点控件与批准对象不一致，未执行动作", stale = true,
@@ -2473,7 +2527,7 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                 }
                 val pointGuard = guard?.withPointConstraint(
                     PointDispatchConstraint(
-                        rect.exactCenterX(), rect.exactCenterY(), approvedTargets, false, tapKind,
+                        rect.exactCenterX(), rect.exactCenterY(), approvalTargets, false, tapKind,
                     ),
                 )
                 when (val tap = dispatchTapGuarded(rect.exactCenterX(), rect.exactCenterY(), pointGuard)) {
@@ -2489,13 +2543,13 @@ open class DroidCueAccessibilityService : AccessibilityService() {
             val result = nodeThenGesture(
                 secureState = secureState,
                 nodeAvailable = true,
-                nodeAction = { clickNodeOrAncestor(node, approvedTargets).also { if (it) notifyDispatched(guard, AUTOMATION_CLICK_EVENTS) } },
+                nodeAction = { clickNodeOrAncestor(node, approvalTargets).also { if (it) notifyDispatched(guard, AUTOMATION_CLICK_EVENTS) } },
                 nodeSuccessMessage = "已点击 ${element.readableName}",
                 gestureSuccessMessage = "已点击 ${element.readableName}",
                 gestureAction = {
                     val tapKind = if (element.checkable) PointActionKind.TOGGLE else PointActionKind.TAP
                     if (!gestureApproved ||
-                        !pointMatchesApproved(rect.exactCenterX(), rect.exactCenterY(), approvedTargets, tapKind)
+                        !pointMatchesApproved(rect.exactCenterX(), rect.exactCenterY(), approvalTargets, tapKind)
                     ) {
                         ActionResult.Failure(
                             "snapshot_stale：坐标落点控件与批准对象不一致，未执行动作", stale = true,
@@ -2503,7 +2557,7 @@ open class DroidCueAccessibilityService : AccessibilityService() {
                     } else {
                         val pointGuard = guard?.withPointConstraint(
                             PointDispatchConstraint(
-                                rect.exactCenterX(), rect.exactCenterY(), approvedTargets, false, tapKind,
+                                rect.exactCenterX(), rect.exactCenterY(), approvalTargets, false, tapKind,
                             ),
                         )
                         dispatchTapGuarded(rect.exactCenterX(), rect.exactCenterY(), pointGuard)
@@ -3599,6 +3653,15 @@ open class DroidCueAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isHomeLauncherPackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        return runCatching {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val resolved = packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+            resolved?.activityInfo?.packageName == pkg
+        }.getOrDefault(false)
+    }
+
     private fun insideWebView(node: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = node
         var depth = 0
@@ -4358,6 +4421,19 @@ open class DroidCueAccessibilityService : AccessibilityService() {
     /** Foreground package of the active window ("" when unavailable). */
     open fun currentForegroundPackage(): String =
         runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+
+    /** Last tracked foreground package recorded from window events ("" when unknown). */
+    open fun lastForegroundPackage(): String = lastPackage.orEmpty()
+
+    /** Recent tracked foreground packages, newest first (own/IME/system dialog packages filtered). */
+    open fun recentForegroundPackages(): List<String> = foregroundHistory.recentNewestFirst()
+
+    /** Fingerprint of the most recently captured page (used as context pageKey). */
+    open fun currentPageKey(): String = lastPageFingerprint
+
+    /** Monotonic screen-change version (window + content counters) for coordinate-anchor freshness. */
+    open fun currentScreenVersion(): String =
+        "${windowChangeCounter.get()}:${contentChangeCounter.get()}"
 
     /**
      * After a confirmation dialog brought DroidCue to the foreground, return to the app the action

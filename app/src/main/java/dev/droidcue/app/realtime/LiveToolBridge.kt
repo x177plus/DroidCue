@@ -1058,10 +1058,14 @@ internal object LiveToolPolicy {
             "swipe" -> swipeRisk?.readOnly == true
             else -> false
         }
-        val forceConfirm = tapIntent?.forceConfirm == true || swipeRisk?.forceConfirm == true ||
-            (!editableFocusTap && effectiveTarget?.forceConfirm == true)
-        val forceReason = (if (!editableFocusTap) effectiveTarget?.forceReason else null)
-            ?: tapIntent?.forceReason ?: swipeRisk?.forceReason
+        // Ordinary taps never require confirmation merely because the tree target is unresolvable
+        // (canvas/game pages); risk words in riskText are still assessed by SafetyGate.
+        val forceConfirm = (name != "tap" && tapIntent?.forceConfirm == true) ||
+            swipeRisk?.forceConfirm == true ||
+            (name != "tap" && !editableFocusTap && effectiveTarget?.forceConfirm == true)
+        val forceReason = (if (name != "tap" && !editableFocusTap) effectiveTarget?.forceReason else null)
+            ?: (if (name != "tap") tapIntent?.forceReason else null)
+            ?: swipeRisk?.forceReason
         return LiveToolDescription(
             actionSummary = actionSummary,
             riskText = riskText,

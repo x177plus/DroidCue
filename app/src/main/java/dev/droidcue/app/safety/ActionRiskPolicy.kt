@@ -305,13 +305,51 @@ object ActionRiskPolicy {
         return TapIntent(target = target, riskText = riskText, forceConfirm = false)
     }
 
+    /**
+     * Coordinate tap classification with OCR fallback: content-drawn pages (games, Flutter/WebView
+     * canvases) expose no labeled accessibility targets, so the only readable object under the point
+     * may be an OCR "source=ocr" element. When the tree has no labeled target there, use the OCR
+     * text as the risk label instead of forcing confirmation for every tap on recognized text.
+     * Dangerous OCR text still reaches SafetyGate through [TapIntent.riskText].
+     */
     fun classifyTap(
         targets: List<RiskTarget>,
         xNorm: Double,
         yNorm: Double,
         screenWidth: Int,
         screenHeight: Int,
-    ): TapIntent = classifyPoint(targets, xNorm, yNorm, screenWidth, screenHeight, PointActionKind.TAP)
+    ): TapIntent {
+        val tree = targets.filter { it.source != "ocr" }
+        val base = classifyPoint(tree, xNorm, yNorm, screenWidth, screenHeight, PointActionKind.TAP)
+        if (screenWidth <= 0 || screenHeight <= 0) return base
+        val px = xNorm.coerceIn(0.0, 1000.0) / 1000.0 * screenWidth
+        val py = yNorm.coerceIn(0.0, 1000.0) / 1000.0 * screenHeight
+        val ocrHits = targets.filter {
+            it.source == "ocr" && it.label.isNotBlank() && it.contains(px, py)
+        }
+        val allLabels = targets.filter { it.contains(px, py) && it.label.isNotBlank() }
+            .sortedWith(compareBy<RiskTarget> { it.area }.thenBy { it.id })
+            .map { it.label.replace('\n', ' ').trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(" ")
+        val combinedRisk = RiskTextPolicy.join(base.riskText, allLabels)
+        if (ocrHits.isEmpty()) {
+            return if (combinedRisk == base.riskText) base else base.copy(riskText = combinedRisk)
+        }
+        val ocrTarget = ocrHits.minByOrNull { it.area }
+        val ocrLabel = ocrTarget?.label?.trim().orEmpty()
+        if (ocrLabel.isBlank()) return base
+        if (base.target == null || base.riskText.isBlank()) {
+            return TapIntent(
+                target = base.target ?: ocrTarget,
+                riskText = RiskTextPolicy.join(base.riskText, ocrLabel, allLabels),
+                forceConfirm = false,
+                forceReason = null,
+            )
+        }
+        return base.copy(riskText = RiskTextPolicy.join(base.riskText, ocrLabel, allLabels))
+    }
 
     fun classifyLongPress(
         targets: List<RiskTarget>,

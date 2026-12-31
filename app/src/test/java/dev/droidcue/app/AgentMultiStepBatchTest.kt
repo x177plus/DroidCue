@@ -442,8 +442,9 @@ class AgentMultiStepBatchTest {
         assertTrue(outcome is AgentBatchOutcome.Stopped)
         val failed = (outcome as AgentBatchOutcome.Stopped).outcome as AgentOutcome.Failed
         assertEquals("loop_detected", failed.code)
-        assertTrue(failed.message.contains("连续 4 步动作后界面没有变化"))
-        assertEquals(4, state.actionCount)
+        assertTrue("repeated no-change scroll must mention the unchanged screen: ${failed.message}",
+            failed.message.contains("界面没有变化"))
+        assertEquals("identical no-change scroll must stop on the 2nd attempt", 2, state.actionCount)
 
         val moved = snapshot("列表 下一页", fingerprint = "fp2")
         assertTrue(AgentBatchFreshnessPolicy.postActionScreenChanged(before, moved))

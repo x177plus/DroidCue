@@ -1,9 +1,8 @@
 package dev.droidcue.app.service
 
 import android.app.Application
-import android.content.Intent
 import android.widget.Toast
-import dev.droidcue.app.MainActivity
+import dev.droidcue.app.OverlayCommandDispatcher
 import dev.droidcue.app.accessibility.DroidCueAccessibilityService
 import dev.droidcue.app.data.TaskStatus
 import dev.droidcue.app.i18n.UiText
@@ -26,14 +25,15 @@ import kotlinx.coroutines.launch
 /**
  * Application-level observer for the compact floating overlay:
  * - single-row status bar ("实时" + 结束, or "操作中" + 终止) with a fixed window size;
- * - confirmation switches to three buttons ("拒绝", "详情", "允许") at the same size;
- * - high-priority confirmation notification as a reminder (overlay fallback only if permission missing).
+ * - confirmation switches to two buttons ("拒绝", "允许") at the same size, without leaving the current app;
+ * - high-priority confirmation notification as a passive reminder (never launches DroidCue).
  */
 class TaskOverlayBinder(
     private val app: Application,
     private val overlay: TaskOverlayController,
 ) {
     private var bindingJob: Job? = null
+    private var endTypingCleanup: (() -> Unit)? = null
 
     fun bind(
         scope: CoroutineScope,
@@ -45,8 +45,47 @@ class TaskOverlayBinder(
         realtimeManager: RealtimeSessionManager,
         onStopWebLive: () -> Unit,
     ) {
+        endTypingCleanup?.invoke()
+        endTypingCleanup = null
         bindingJob?.cancel()
-        overlay.onShowDetails = { bringConfirmationToFront() }
+        var typingRelease: (() -> Unit)? = null
+        var voiceTypingPaused = false
+        var realtimeTypingPaused = false
+        val endTyping: () -> Unit = {
+            val release = typingRelease
+            typingRelease = null
+            release?.invoke()
+            if (voiceTypingPaused) {
+                voiceTypingPaused = false
+                voiceManager.resumeLiveInputAfterTyping()
+            }
+            if (realtimeTypingPaused) {
+                realtimeTypingPaused = false
+                realtimeManager.resumeInputForTyping()
+            }
+        }
+        val beginTyping: () -> Unit = {
+            if (typingRelease == null) {
+                typingRelease = taskEngine.holdManualInput()
+                voiceTypingPaused = voiceManager.pauseLiveInputForTyping()
+                realtimeTypingPaused = realtimeManager.pauseInputForTyping()
+            }
+        }
+        endTypingCleanup = endTyping
+        overlay.onCommandTap = {
+            // WorkflowRunner has its own deterministic loop; pausing the agent loop cannot hold it.
+            if (workflowRunner.current.value?.isActive == true) {
+                Toast.makeText(app, UiText.translate("自动化运行中，暂不支持手动输入"), Toast.LENGTH_SHORT).show()
+            } else if (!overlay.isCommandInputShowing()) {
+                overlay.beginCommandInput()
+            }
+        }
+        overlay.onCommandInputStart = { beginTyping() }
+        overlay.onCommandInputCancel = { endTyping() }
+        overlay.onCommandSubmit = { text ->
+            endTyping()
+            OverlayCommandDispatcher.dispatch(app, text)
+        }
         val stopFromOverlay: () -> Unit = {
             // M19-02: freeze ONE execution owner (task or runner); empty target returns without
             // re-selecting a successor or issuing targetless cancellation.
@@ -112,6 +151,7 @@ class TaskOverlayBinder(
                         )
                     }.collect { snap ->
                         var flash: OverlayTone? = null
+                        var flashMessage = ""
                         val taskState = snap.task
                         if (taskState == null) {
                             lastTaskWasActive = false
@@ -125,6 +165,15 @@ class TaskOverlayBinder(
                                 TaskStatus.SUCCEEDED, TaskStatus.DONE_UNVERIFIED -> OverlayTone.Success
                                 TaskStatus.FAILED, TaskStatus.CANCELLED -> OverlayTone.Failed
                                 else -> null
+                            }
+                            if (flash == OverlayTone.Failed) {
+                                flashMessage = OverlayFailurePolicy.message(
+                                    status = taskState.status,
+                                    errorCode = taskState.errorCode,
+                                    error = taskState.error,
+                                    summary = taskState.resultSummary,
+                                    cancelReason = taskState.cancelReason,
+                                )
                             }
                         }
                         val runState = snap.run
@@ -140,6 +189,15 @@ class TaskOverlayBinder(
                                 TaskStatus.SUCCEEDED -> OverlayTone.Success
                                 TaskStatus.FAILED, TaskStatus.CANCELLED -> OverlayTone.Failed
                                 else -> flash
+                            }
+                            if (flash == OverlayTone.Failed) {
+                                flashMessage = OverlayFailurePolicy.message(
+                                    status = runState.status,
+                                    errorCode = runState.errorCode,
+                                    error = runState.error,
+                                    summary = runState.resultSummary,
+                                    cancelReason = runState.cancelReason,
+                                )
                             }
                         }
                         val activeTask = taskState?.takeIf { it.isActive }
@@ -164,7 +222,7 @@ class TaskOverlayBinder(
                         )
                         if (spec == null) {
                             overlay.hide()
-                            if (flash != null) overlay.flash(flash)
+                            if (flash != null) overlay.flash(flash, flashMessage)
                         } else {
                             val action = if (liveActive) {
                                 TaskOverlayController.OverlayAction(UiText.translate(spec.actionLabel), spec.danger) {
@@ -183,7 +241,7 @@ class TaskOverlayBinder(
                                 TaskOverlayController.OverlayAction(UiText.translate(spec.actionLabel), spec.danger, onClick = stopFromOverlay)
                             }
                             overlay.show(UiText.translate(spec.label), action, transcript, spec.progress, spec.tone)
-                            if (flash != null) overlay.flash(flash)
+                            if (flash != null) overlay.flash(flash, flashMessage)
                         }
                     }
                 } finally {
@@ -204,10 +262,6 @@ class TaskOverlayBinder(
                             lastPosted = request
                             overlay.showConfirmation(request)
                             NotificationHelper.postConfirmation(app, request)
-                            // Fallback only when the overlay cannot be displayed (e.g. permission revoked).
-                            if (!overlay.confirmationVisible.value) {
-                                bringConfirmationToFront()
-                            }
                         }
                     }
                 } finally {
@@ -221,20 +275,14 @@ class TaskOverlayBinder(
     fun stop() {
         bindingJob?.cancel()
         bindingJob = null
-        overlay.onShowDetails = null
         overlay.release()
+        endTypingCleanup?.invoke()
+        endTypingCleanup = null
+        overlay.onCommandTap = null
+        overlay.onCommandInputStart = null
+        overlay.onCommandInputCancel = null
+        overlay.onCommandSubmit = null
         NotificationHelper.cancelConfirmation(app)
-    }
-
-    private fun bringConfirmationToFront() {
-        runCatching {
-            val intent = Intent(app, MainActivity::class.java).addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            )
-            app.startActivity(intent)
-        }
     }
 
     private data class CoreOverlayState(

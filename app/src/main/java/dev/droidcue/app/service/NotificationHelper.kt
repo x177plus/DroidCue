@@ -187,7 +187,8 @@ object NotificationHelper {
             .build()
 
     fun confirmationNotification(context: Context, request: ConfirmationRequest): Notification {
-        val intent = contentIntent(context)
+        // Confirmation is approved only in the floating overlay. Never attach a content/full-screen
+        // intent that would launch DroidCue over the current app when a confirmation appears.
         // B4: phone-only (Gemini Live) confirmations hide action/target text on the lock screen;
         // the redacted public version only says a confirmation is waiting after unlock.
         val hideDetails = request.source == ConfirmationSource.LIVE_REALTIME ||
@@ -205,16 +206,13 @@ object NotificationHelper {
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setAutoCancel(true)
-            .setContentIntent(intent)
-            .setFullScreenIntent(intent, true)
+            .setAutoCancel(false)
         if (hideDetails) {
             val publicVersion = NotificationCompat.Builder(context, CHANNEL_CONFIRM)
                 .setSmallIcon(R.drawable.ic_stat_cue)
                 .setContentTitle("DroidCue 需要确认")
                 .setContentText("请解锁手机后查看并确认")
-                .setAutoCancel(true)
-                .setContentIntent(intent)
+                .setAutoCancel(false)
                 .build()
             builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(publicVersion)
         } else {

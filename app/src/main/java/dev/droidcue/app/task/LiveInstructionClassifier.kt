@@ -1,7 +1,12 @@
 package dev.droidcue.app.task
 
+import dev.droidcue.app.context.ContextLexicon
+import dev.droidcue.app.context.PreviousAppPolicy
+import dev.droidcue.app.context.RelativeInstructionPolicy
+import dev.droidcue.app.context.StandaloneCommandPolicy
 import dev.droidcue.app.data.SettingsStore
 import dev.droidcue.app.provider.ProviderFactory
+import dev.droidcue.app.voice.VoiceCommandRouter
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -19,34 +24,40 @@ data class LiveIntentDecision(
 )
 
 internal object LiveIntentHeuristics {
-    private val NEW_TASK_PREFIXES = listOf(
-        "返回桌面", "回到桌面", "回桌面", "返回主屏", "回到主屏", "回主屏", "返回主页", "回到主页", "回主页",
-        "打开", "启动", "运行", "返回上一页", "返回", "打开通知栏", "下拉通知栏", "收起通知栏",
-        "截屏", "截图", "录屏", "右滑", "左滑", "上滑", "下滑", "往右", "往左", "向上", "向下",
-        "翻页", "翻到", "换一页",
-    )
-
-    private val APPEND_MARKERS = listOf(
-        "不是", "不对", "错了", "说错", "搞错", "改成", "改为", "换成", "换为", "应该是",
-        "我是说", "我是指", "指的是", "继续", "接着", "然后", "还有", "另外", "顺便", "补充",
-        "加上", "记得", "注意", "再试", "重新", "重试", "再来", "等一下", "等等", "刚才",
-        "这个任务", "当前任务", "上面那个", "先别", "别急", "内容写", "内容是", "内容改",
-        "正文", "说的是", "发的是", "发成",
-    )
+    private val NEW_TASK_PREFIXES = ContextLexicon.NEW_TASK_PREFIXES
+    private val APPEND_MARKERS = ContextLexicon.APPEND_MARKERS
 
     private fun normalize(text: String): String =
         text.lowercase().replace(Regex("[\\s，。！？、,.!?~～\"'“”‘’：:]"), "")
 
     /** Returns a high-confidence decision, or null when the LLM classifier should decide. */
     fun decide(currentInstruction: String, newText: String): LiveIntentDecision? {
-        val text = normalize(newText)
-        if (text.isEmpty()) return null
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return null
+        val text = normalize(trimmed)
         val current = normalize(currentInstruction)
-        val hasNewPrefix = NEW_TASK_PREFIXES.any { text.startsWith(it) }
-        val hasAppendMarker = APPEND_MARKERS.any { text.contains(it) }
-        if (hasNewPrefix && !hasAppendMarker) {
+        // Bare pause words (including 等等/先别/停止一下/停下一下) are task control, never an
+        // append; longer corrections like "等一下，先别发送" are not exact pause phrases.
+        if (VoiceCommandRouter.matchPause(trimmed, isFinal = true)) {
+            return null
+        }
+        // T0: only genuinely independent standalone commands short-circuit NEW_TASK; literal tap
+        // commands (including standalone "取消") stay with the append classifier while active.
+        if (StandaloneCommandPolicy.isActivePreemptable(trimmed)) {
             return LiveIntentDecision(LiveInstructionIntent.NEW_TASK, "heuristic_new_command")
         }
+        // T1: previous-app phrases are locally resolved by the router; here they are a new command.
+        if (PreviousAppPolicy.matches(trimmed)) {
+            return LiveIntentDecision(LiveInstructionIntent.NEW_TASK, "heuristic_previous_app")
+        }
+        // Relative corrections/retries ("向下移一点再滑动一次", "点击一次", "再执行一次") always append.
+        if (RelativeInstructionPolicy.looksRelativeAdjustment(trimmed)) {
+            return LiveIntentDecision(LiveInstructionIntent.CONTINUE_CURRENT, "heuristic_relative_append")
+        }
+        val hasNewPrefix = NEW_TASK_PREFIXES.any { text.startsWith(it) }
+        val hasAppendMarker = APPEND_MARKERS.any { text.contains(it) }
+        // Prefixes are only an ambiguity signal now: "把亮度调到最高" / "打开刚才那个页面" stay for the model.
+        if (hasNewPrefix && !hasAppendMarker) return null
         if (hasAppendMarker && !hasNewPrefix) {
             return LiveIntentDecision(LiveInstructionIntent.CONTINUE_CURRENT, "heuristic_append")
         }
@@ -95,6 +106,8 @@ class LiveInstructionClassifier(
         val text = newText.trim()
         if (text.isEmpty()) return LiveIntentDecision(LiveInstructionIntent.CONTINUE_CURRENT, "empty")
         LiveIntentHeuristics.decide(current.instruction, text)?.let { return it }
+        // No model available: an active "打开…" prefix sentence intentionally falls back to
+        // append (conservative) instead of forcing NEW_TASK without a classifier decision.
         val provider = runCatching { providerFactory.create(settingsStore.state.value) }.getOrNull()
             ?: return LiveIntentDecision(LiveInstructionIntent.CONTINUE_CURRENT, "fallback_no_model")
         val prompt = buildString {

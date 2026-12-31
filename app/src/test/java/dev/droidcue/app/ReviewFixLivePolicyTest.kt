@@ -556,7 +556,7 @@ class ReviewFixLivePolicyTest {
     // ---------------------------------------------------------------------
 
     @Test
-    fun b2_coordinateTapResolvesTargetLabelAndBlindTapForcesConfirmation() {
+    fun b2_coordinateTapResolvesTargetLabelAndPlainTapsDoNotForceLiveConfirmation() {
         val gate = SafetyGate()
         val target = RiskTarget(1, "发送", 100, 100, 300, 200, checkable = false)
         val resolved = ActionRiskPolicy.classifyTap(listOf(target), 200.0, 150.0, 1000, 1000)
@@ -587,7 +587,10 @@ class ReviewFixLivePolicyTest {
             liveSnapshot(elements = listOf(liveElement(id = 1, label = "发送", left = 100, top = 100, right = 300, bottom = 200))),
             "com.example.app",
         )
-        assertTrue(blindDesc.forceConfirm)
+        // Product policy: ordinary taps on unresolvable targets (vision/OCR on canvas pages)
+        // do not force confirmation; dangerous labels still reach SafetyGate.
+        assertFalse(blindDesc.forceConfirm)
+        assertNull(blindDesc.forceReason)
     }
 
     @Test
@@ -627,7 +630,7 @@ class ReviewFixLivePolicyTest {
     }
 
     @Test
-    fun b2_bridgeForcesConfirmationForBlindCoordinateTapEvenWhenAllConfirmSettingsOff() = runBlocking {
+    fun b2_bridgeAllowsPlainCoordinateTapWithoutRiskLabelEvenWhenAllConfirmSettingsOff() = runBlocking {
         val settingsOff = AppSettings(
             confirmSend = false, confirmSecurity = false, confirmChange = false,
             confirmDelete = false, confirmMoney = false,
@@ -647,9 +650,9 @@ class ReviewFixLivePolicyTest {
             RealtimeToolCall("c1", "tap", buildJsonObject { put("snapshotId", "A1"); put("x", 900); put("y", 900) }),
             LiveToolContext(settings = settingsOff, snapshot = snapshot),
         )
-        assertEquals(LiveToolOutcome.STATUS_DENIED, outcome.status)
-        assertEquals(1, confirmations)
-        assertEquals(0, executed)
+        assertEquals(LiveToolOutcome.STATUS_OK, outcome.status)
+        assertEquals(0, confirmations)
+        assertEquals(1, executed)
     }
 
     // ---------------------------------------------------------------------

@@ -141,6 +141,18 @@ class OverlayControlRegressionTest {
     }
 
     @Test
+    fun directCollapseBudgetRequiresRoomForCollapseAndTap() {
+        assertTrue(OverlayControlPolicy.canSpendCollapseAndTap(actionCount = 0, maxActions = 30))
+        assertTrue(OverlayControlPolicy.canSpendCollapseAndTap(actionCount = 28, maxActions = 30))
+        assertFalse(
+            "collapse + tap need two remaining action slots",
+            OverlayControlPolicy.canSpendCollapseAndTap(actionCount = 29, maxActions = 30),
+        )
+        assertFalse(OverlayControlPolicy.canSpendCollapseAndTap(actionCount = 30, maxActions = 30))
+        assertFalse(OverlayControlPolicy.canSpendCollapseAndTap(actionCount = 0, maxActions = 1))
+    }
+
+    @Test
     fun localVoiceCommandCollapsesAndExpandsOverlayWithoutModelOrScreenCapture() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val settings = SettingsStore(app)

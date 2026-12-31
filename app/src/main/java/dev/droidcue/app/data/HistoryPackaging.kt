@@ -92,6 +92,7 @@ fun buildHistoryItems(
             session = session,
             childTasks = childTasks,
             recordings = recordings,
+            exploreTree = childTasks.lastOrNull { !it.exploreTree.isNullOrBlank() }?.exploreTree,
         )
     }
 
@@ -115,6 +116,7 @@ fun buildHistoryItems(
                 workflowVersion = task.workflowVersion,
                 steps = task.steps,
                 voiceTranscripts = task.voiceTranscripts,
+                exploreTree = task.exploreTree,
             )
         }
 

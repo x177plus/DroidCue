@@ -112,6 +112,8 @@ data class RealtimeUiState(
     val screenStatus: String = "",
     /** A tool action finished but its receipt could not be delivered: outcome is uncertain. */
     val toolResultUncertain: Boolean = false,
+    /** Microphone capture is temporarily paused while the overlay input is active. */
+    val inputPaused: Boolean = false,
 ) {
     val isActive: Boolean get() = status.isActive
 }

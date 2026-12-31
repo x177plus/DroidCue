@@ -18,7 +18,6 @@ import dev.droidcue.app.accessibility.pageContextEvidence
 import dev.droidcue.app.agent.AgentCallbacks
 import dev.droidcue.app.agent.AgentEngine
 import dev.droidcue.app.agent.AgentOutcome
-import dev.droidcue.app.agent.PlannedTargetResolver
 import dev.droidcue.app.data.AppSettings
 import dev.droidcue.app.data.SecureStore
 import dev.droidcue.app.data.SettingsStore
@@ -481,26 +480,6 @@ class SnapshotStabilityRegressionTest {
         assertTrue("readback must retry but remain bounded: ${service.captureCount.get()}", service.captureCount.get() in 5..20)
         // Readback wait was bounded to ~4s even though every capture failed transiently.
         assertTrue("virtual elapsed=${now.get() - 1_000L}", now.get() - 1_000L in 4_000L..5_000L)
-    }
-
-    @Test
-    fun searchTargetResolutionPrefersVisibleSearchBoxOverHiddenZeroBoundsNode() {
-        val hidden = testElement(6, "搜索", bounds = null).copy(
-            className = "LinearLayout",
-            viewId = "com.huawei.appmarket:id/hiappbase_app_bar_search_id",
-        )
-        val visibleBox = testElement(8, "番茄,", bounds = Rect(48, 276, 1032, 444), clickable = false).copy(
-            className = "EditText",
-            viewId = "com.huawei.appmarket:id/fixed_search_view",
-        )
-        val resolved = PlannedTargetResolver.resolveTap(listOf(hidden, visibleBox), "搜索", "input")
-        assertEquals(8, resolved?.id)
-        // TextPlanner may label the same search-box step as role=text or role=button.
-        assertEquals(8, PlannedTargetResolver.resolveTap(listOf(hidden, visibleBox), "搜索", "text")?.id)
-        assertEquals(8, PlannedTargetResolver.resolveTap(listOf(hidden, visibleBox), "搜索", "button")?.id)
-        // Only a hidden zero-bounds node exists -> no tree target; caller must use vision/screenshot.
-        assertNull(PlannedTargetResolver.resolveTap(listOf(hidden), "搜索", "input"))
-        assertNull(PlannedTargetResolver.resolveTap(listOf(hidden), "搜索", "text"))
     }
 
     @Test

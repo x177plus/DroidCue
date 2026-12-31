@@ -119,6 +119,7 @@ fun RunScreen(
 
     val pill = when {
         showRun && run != null -> statusDisplay(run.status)
+        task != null && task.isActive && task.paused -> "已暂停" to PillTone.WARN
         task != null -> statusDisplay(task.status)
         else -> "运行中" to PillTone.CUE
     }
@@ -184,6 +185,7 @@ fun RunScreen(
                     cancelReason = task.cancelReason,
                     reflectionSummary = task.resultSummary,
                     active = task.isActive,
+                    paused = task.isActive && task.paused,
                     outer = null,
                     pendingUserMessage = task.pendingUserMessage,
                     showSaveRepairDraft = !task.isActive &&
@@ -267,6 +269,7 @@ private fun RunContent(
     reflectionSummary: String?,
     active: Boolean,
     outer: String?,
+    paused: Boolean = false,
     pendingUserMessage: String? = null,
     showSaveRepairDraft: Boolean = false,
     onSaveRepairDraft: (() -> Unit)? = null,
@@ -303,7 +306,12 @@ private fun RunContent(
                         .clip(CircleShape)
                         .background(DroidCueColors.cue.copy(alpha = alpha))
                 )
-                Text("正在执行", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = DroidCueColors.cueStrong)
+                Text(
+                    if (paused) "已暂停" else "正在执行",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (paused) DroidCueColors.amber else DroidCueColors.cueStrong,
+                )
             }
             Spacer(Modifier.height(8.dp))
             Text(progress.ifBlank { "准备执行" }, fontSize = 15.sp, lineHeight = 22.sp, color = DroidCueColors.ink)

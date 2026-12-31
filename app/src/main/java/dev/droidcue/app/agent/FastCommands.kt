@@ -6,6 +6,7 @@ enum class FastCommandKind {
     PRESS_KEY,
     SWIPE,
     OPEN_APP_LABEL,
+    OPEN_PREVIOUS_APP,
     TAP_TEXT,
     SCROLL,
     SET_TOGGLE,
@@ -47,6 +48,11 @@ object FastCommands {
         "退回桌面", "退回主屏", "退回主页",
     )
     private val BACK = setOf("返回", "返回上一页", "返回上页", "后退")
+    private val PREVIOUS_APP_PATTERN = Regex(
+        "^(?:返回|回到|切回|切换回|退回|回去)(?:到)?" +
+            "(?:刚才|刚刚|上一个|前一个|之前|上次)?" +
+            "(?:那个|的)?(?:软件|应用|app|程序)$",
+    )
     private val NOTIFICATIONS = setOf("打开通知栏", "下拉通知栏", "拉下通知栏", "打开通知", "下拉通知")
     private val RECENTS = setOf("打开最近任务", "查看最近任务", "最近任务", "多任务", "任务列表")
 
@@ -96,6 +102,36 @@ object FastCommands {
     private val EXPLICIT_OFF_PATTERN = Regex("^(?:关闭|关掉|关一下|关下|禁用)\\s*(.+)$")
     private val EXPLICIT_ON_PATTERN = Regex("^(?:开启|启用)\\s*(.+)$")
     private val SWITCH_TOGGLE_PATTERN = Regex("^(?:切换|切换一下|切一下|换一下)\\s*(.+)$")
+    // Single close-popup/close-icon instructions ("关闭弹窗", "点关闭", "关闭右上角的叉", ...).
+    // Noun-targeted close commands must not be mistaken for SET_TOGGLE on a target named 弹窗/窗口.
+    private val CLOSE_VERB_PREFIX = Regex("^(?:关闭一下|关一下|关闭|关掉|关下)\\s*(.*)$")
+    private val EN_CLOSE_ICON = Regex(
+        "^(?:please\\s+)?(?:close|dismiss)" +
+            "(?:\\s+(?:(?:the|this|current|that)\\s+)?(?:popup|pop-up|dialog|window|ad|advert|overlay|it))?\\s*[.!?]?$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLOSE_TARGET_MODIFIERS = listOf(
+        "最顶层", "最上面", "屏幕上的", "屏幕上", "屏幕中", "画面上的", "画面上", "画面中",
+        "界面上的", "界面上", "当前", "现在的", "现在", "这个", "那个", "这层", "一层",
+        "弹出的", "弹出来的", "中间", "中央",
+    )
+    private val CLOSE_POPUP_TARGETS = setOf(
+        "", "弹窗", "弹框", "对话框", "提示框", "窗口", "界面", "广告", "广告弹窗",
+        "广告窗口", "弹窗广告", "遮罩", "浮层", "提示", "提示层", "按钮", "关闭", "关闭按钮",
+        "关闭图标", "关闭弹窗", "关闭窗口",
+    )
+    // Noun-only close targets must never fall through to SET_TOGGLE (e.g. 关闭页面/关闭弹窗).
+    private val CLOSE_POPUP_NOUNS = setOf(
+        "弹窗", "弹框", "对话框", "提示框", "窗口", "界面", "页面", "广告", "广告弹窗",
+        "广告窗口", "弹窗广告", "遮罩", "浮层", "提示", "提示层", "关闭弹窗", "关闭窗口", "关闭页面",
+    )
+    private val CLOSE_MULTI_WORDS = listOf("所有", "全部", "每个", "每一个", "一起", "连续", "多次", "多次关闭")
+    private val CLOSE_CONNECTORS = Regex("(?:然后|接着|随后|并且|同时|以及|和|[,，;；、])")
+    private val CLOSE_TARGET_QUOTES = charArrayOf(
+        '「', '」', '『', '』', '“', '”', '‘', '’', '"', '\'', '【', '】', '[', ']',
+    )
+    private val CLOSE_TRAILING_PUNCT = charArrayOf('。', '．', '.', '！', '!', '？', '?', '，', ',', '；', ';')
+    private val CLOSE_SYMBOL_CHARS = "×✕✖✗✘❌╳"
     private val TAP_PREFIXES = listOf("点一下", "点击", "点开", "按一下", "选择", "按", "点")
     // Positional/appearance descriptions ("右上角的叉", "红色图标") are not literal text labels;
     // the fast path may still try one tree lookup, then hand off to the model's visual locator.
@@ -140,14 +176,155 @@ object FastCommands {
 
     fun looksVisualTarget(target: String): Boolean = VISUAL_TARGET.containsMatchIn(target)
 
+    /**
+     * True when a single-step close-popup/close-icon instruction should resolve its target in the
+     * accessibility tree first (关闭/close/×/X/叉) and otherwise go straight to the short direct
+     * vision locator. Settings toggles (关闭蓝牙/关闭WiFi/...) stay on their original SET_TOGGLE
+     * paths.
+     */
+    fun looksLikeCloseIconInstruction(instruction: String): Boolean {
+        if (instruction.isBlank() || instruction.contains('\n')) return false
+        if (hasCompoundInputAction(instruction)) return false
+        if (looksLikeOverlayControl(instruction)) return false
+        if (NON_VISUAL_ACTION.containsMatchIn(stripQuotedSegments(instruction))) return false
+        if (PLAN_SPLIT.containsMatchIn(instruction)) return false
+        if (CLOSE_CONNECTORS.containsMatchIn(instruction)) return false
+        if (CLOSE_MULTI_WORDS.any { instruction.contains(it) }) return false
+        val prepared = prepareSegment(instruction)
+        // Bare "关闭" stays on the existing single-close visual-loop completion path.
+        if (prepared.isEmpty() || prepared == "关闭") return false
+        if (parseCloseIconCommand(prepared) != null) return true
+        if (isCloseIconTarget(prepared)) return true
+        val prefix = TAP_PREFIXES.firstOrNull { prepared.startsWith(it) } ?: return false
+        val rest = prepared.removePrefix(prefix).trim()
+        if (rest.isEmpty()) return false
+        return isCloseIconTarget(rest) || isCloseIconTarget(cleanTarget(rest))
+    }
+
+    /**
+     * True when a parsed/viewer target names a close icon/button/popup-close target (关闭/close/
+     * ×/X/叉/关闭按钮/关闭弹窗/右上角的叉). Never matches settings names like 关闭蓝牙.
+     */
+    fun isCloseIconTarget(target: String): Boolean {
+        val t = target.trim().trim(*CLOSE_TARGET_QUOTES).trim()
+        if (t.isEmpty()) return false
+        if (isExactCloseIconTarget(t)) return true
+        val verb = CLOSE_VERB_PREFIX.matchEntire(t)
+        if (verb != null) {
+            val rest = verb.groupValues[1].trim()
+            if (rest.isEmpty()) return true
+            if (isPositionalCloseTarget(rest)) return true
+            return isClosePopupTarget(rest)
+        }
+        if (isPositionalCloseTarget(t)) return true
+        // Only a pure close icon/symbol target counts. Arbitrary instructions that merely contain
+        // ×/✕/❌ (e.g. "把第三题的×改成√") or bare popup nouns like 广告/弹窗 are not close icons.
+        return isCloseSymbolOnly(t)
+    }
+
+    private fun isExactCloseIconTarget(t: String): Boolean =
+        t == "关闭" || t == "关掉" || t == "关闭按钮" || t == "关闭图标" ||
+            t.equals("close", ignoreCase = true) || t.equals("dismiss", ignoreCase = true) ||
+            t.equals("close button", ignoreCase = true) ||
+            t == "叉" || t == "叉号" || t.equals("x", ignoreCase = true) ||
+            isCloseSymbolOnly(t)
+
+    private fun isCloseSymbolOnly(raw: String): Boolean {
+        val s = raw.trim().trim(*CLOSE_TARGET_QUOTES).replace(" ", "")
+        if (s.isEmpty()) return false
+        if (s.all { it in CLOSE_SYMBOL_CHARS }) return true
+        return Regex(
+            "^(?:大|小|红色|红|白色|白|黑色|黑)?(?:叉号?|×|✕|✖|✗|✘|❌|╳|x|close)$",
+            RegexOption.IGNORE_CASE,
+        ).matches(s)
+    }
+
+    private fun closeTapCommand(): FastCommand = FastCommand(
+        kind = FastCommandKind.TAP_TEXT,
+        label = "点击关闭",
+        summary = "已点击关闭",
+        targetText = "关闭",
+    )
+
+    private fun parseCloseIconCommand(raw: String): FastCommand? {
+        val text = raw.trim().trimEnd(*CLOSE_TRAILING_PUNCT).trim()
+        if (text.isEmpty()) return null
+        if (EN_CLOSE_ICON.matches(text)) return closeTapCommand()
+        val verb = CLOSE_VERB_PREFIX.matchEntire(text) ?: return null
+        if (text == "关闭") return null
+        val rest = verb.groupValues[1].trim()
+        // Positional close targets ("关闭右上角的叉") keep the existing direct-vision look path.
+        if (rest.isNotEmpty() && isPositionalCloseTarget(rest)) return null
+        if (!isClosePopupTarget(rest)) return null
+        return closeTapCommand()
+    }
+
+    private fun isClosePopupTarget(raw: String): Boolean {
+        val trimmed = raw.trim().trim(*CLOSE_TARGET_QUOTES).trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.any { it in CLOSE_SYMBOL_CHARS }) return false
+        if (trimmed.equals("x", ignoreCase = true) || trimmed == "×") return false
+        if (CLOSE_MULTI_WORDS.any { trimmed.contains(it) }) return false
+        return normalizeClosePopupTarget(trimmed) in CLOSE_POPUP_TARGETS
+    }
+
+    private fun normalizeClosePopupTarget(raw: String): String {
+        var t = raw.trim().trim(*CLOSE_TARGET_QUOTES).trim().lowercase()
+        var changed = true
+        while (changed && t.isNotEmpty()) {
+            changed = false
+            for (prefix in CLOSE_TARGET_MODIFIERS) {
+                if (t.startsWith(prefix)) {
+                    t = t.removePrefix(prefix).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        for (suffix in listOf("按钮", "图标")) {
+            t = when {
+                t == suffix -> ""
+                t.endsWith(suffix) && t.length > suffix.length -> t.removeSuffix(suffix).trim()
+                else -> t
+            }
+        }
+        return t
+    }
+
+    private val CLOSE_WORD_TOKEN = Regex("(?i)(?<![a-z])(?:close|dismiss)(?![a-z])|关闭|关掉|关一下|关下")
+    private val CLOSE_CHA_TOKEN = Regex("(?<!交)叉(?!烧)")
+    private val CLOSE_SYMBOL_TOKEN = Regex("(?<![0-9A-Za-z×✕✖✗✘❌╳])[×✕✖✗✘❌╳](?![0-9A-Za-z×✕✖✗✘❌╳])")
+    private val CLOSE_X_TOKEN = Regex("(?<![A-Za-z0-9])[xX](?![A-Za-z0-9])")
+
+    /**
+     * True only for a genuine close-control token: close/dismiss word, 叉/叉号 (not 交叉/叉烧),
+     * a standalone close symbol (not `×2`/`2×`/`3×5`) or a standalone X.
+     */
+    private fun containsCloseControlToken(t: String): Boolean =
+        CLOSE_WORD_TOKEN.containsMatchIn(t) ||
+            CLOSE_CHA_TOKEN.containsMatchIn(t) ||
+            CLOSE_SYMBOL_TOKEN.containsMatchIn(t) ||
+            CLOSE_X_TOKEN.containsMatchIn(t)
+
+    private fun isPositionalCloseTarget(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return false
+        val hasPosition = listOf(
+            "右上", "左上", "右下", "左下", "角落", "角上", "顶部", "底部", "最上", "最右",
+            "最左", "左边", "右边", "上方", "下方", "中间",
+        ).any { t.contains(it) }
+        if (!hasPosition) return false
+        return containsCloseControlToken(t)
+    }
+
     /** True when the instruction itself is a deterministic local control of DroidCue's own overlay. */
     fun isOverlayControlInstruction(instruction: String): Boolean =
         parseOverlayCommand(normalizeCommand(instruction)) != null
 
     /**
      * Heuristic: an instruction mentions DroidCue's overlay together with a collapse/expand-like
-     * verb. Such instructions skip the text planner (which has no overlay action) and use the
-     * visual loop + overlay_control tool when they are not exact fast-command forms.
+     * verb. Such instructions use the visual loop + overlay_control tool when they are not exact
+     * fast-command forms.
      */
     fun looksLikeOverlayControl(instruction: String): Boolean {
         val norm = normalizeCommand(instruction)
@@ -176,8 +353,8 @@ object FastCommands {
 
     /**
      * True for a single tap-like command whose target is described by position/appearance/ordinal
-     * (e.g. "关闭右上角的叉", "切换第二个标签"). These cannot be planned from text alone, so the
-     * caller skips the text-planner round-trip and goes straight to the vision locator.
+     * (e.g. "关闭右上角的叉", "切换第二个标签"). These cannot be resolved from text alone, so the
+     * caller goes straight to the vision locator.
      */
     fun looksVisualTapOnly(instruction: String): Boolean {
         // M-03: compound input/fill instructions never degrade to a single vision tap; quoted
@@ -293,6 +470,13 @@ object FastCommands {
             parseOverlayCommand(norm)?.let { return it }
             if (norm in HOME) return FastCommand(FastCommandKind.PRESS_KEY, "返回桌面", "已返回桌面", key = "home")
             if (norm in BACK) return FastCommand(FastCommandKind.PRESS_KEY, "返回", "已返回上一页", key = "back")
+            if (PREVIOUS_APP_PATTERN.matches(norm)) {
+                return FastCommand(
+                    kind = FastCommandKind.OPEN_PREVIOUS_APP,
+                    label = "返回上一个应用",
+                    summary = "已返回上一个应用",
+                )
+            }
             if (norm in NOTIFICATIONS) return FastCommand(FastCommandKind.PRESS_KEY, "打开通知栏", "已打开通知栏", key = "notifications")
             if (norm in RECENTS) return FastCommand(FastCommandKind.PRESS_KEY, "打开最近任务", "已打开最近任务", key = "recents")
             SWIPE_PATTERN.matchEntire(norm)?.let { m ->
@@ -341,6 +525,7 @@ object FastCommands {
                 continueToModel = true,
             )
         }
+        parseCloseIconCommand(rawTrimmed)?.let { return it }
         parseToggleCommand(rawTrimmed)?.let { return it }
         // M19-09: an explicitly quoted literal app name may contain commas/connector words.
         if (rawTrimmed.startsWith("打开")) {
@@ -435,6 +620,8 @@ object FastCommands {
 
     private fun toggleCommand(target: String, desired: Boolean?): FastCommand? {
         if (target.isBlank() || target.length > 30) return null
+        // Popup/window/close-page nouns ("关闭弹窗", "关闭页面") are not settings switches.
+        if (normalizeClosePopupTarget(target) in CLOSE_POPUP_NOUNS) return null
         // Positional/appearance targets ("关闭右上角的叉", "切换第二个标签") are visual taps, not switches.
         if (looksVisualTarget(target)) return null
         val verb = when (desired) {
@@ -456,6 +643,103 @@ object FastCommands {
      * Requires a unique match (or a unique clickable match when the text appears in multiple nodes);
      * otherwise returns null so the caller can fall back to AI/screenshot.
      */
+    fun resolveTapTarget(elements: List<ScreenElement>, targetText: String): ScreenElement? =
+        if (isCloseIconTarget(targetText)) resolveCloseIconTarget(elements, targetText)
+        else resolveTarget(elements, targetText)
+
+    /**
+     * Tree-first close target lookup: tries the parsed target first, then common readable close
+     * labels/symbols (关闭/close/×/X/叉/关闭按钮). Tree elements still win over OCR elements.
+     */
+    fun resolveCloseIconTarget(elements: List<ScreenElement>, target: String): ScreenElement? {
+        val wanted = target.trim()
+        if (wanted.isEmpty()) return null
+        val enabled = elements.filter { it.enabled }
+        val tree = enabled.filter { it.source != "ocr" }
+        findCloseTarget(tree, wanted)?.let { return it }
+        val ocr = enabled.filter { it.source == "ocr" }
+        return findCloseTarget(ocr, wanted)
+    }
+
+    /**
+     * Tree-first close-icon lookup. Only elements whose own label/description is a close icon or
+     * close-button phrase are candidates: a unique settings row like "关闭蓝牙"/"关闭自动更新"
+     * must never match, and no broad `contains("关闭")` fallback is allowed. The unique `closeLike`
+     * fallback is safe because `closeLike` itself is filtered through the strict
+     * [isCloseElementLabel] predicate (so `×2`/`3×5`/`交叉`/`叉烧` never become close targets).
+     */
+    private fun findCloseTarget(elements: List<ScreenElement>, wanted: String): ScreenElement? {
+        if (elements.isEmpty()) return null
+        val closeLike = elements.filter { isCloseLabelElement(it) }
+        if (closeLike.isEmpty()) return null
+        val exactWanted = closeLike.filter { element ->
+            val wantedText = wanted.trim(*CLOSE_TARGET_QUOTES).trim()
+            wantedText.isNotEmpty() && listOf(element.text, element.description, element.label)
+                .any { it.trim().equals(wantedText, ignoreCase = true) }
+        }
+        pickUnique(exactWanted)?.let { return it }
+        if (positionalHint(wanted) != null && closeLike.size > 1) {
+            val withBounds = closeLike.filter { it.bounds != null }
+            if (withBounds.size > 1) {
+                val ranked = withBounds.sortedByDescending { positionalScore(it, wanted) }
+                val best = ranked.first()
+                val bestScore = positionalScore(best, wanted)
+                val tied = ranked.count { positionalScore(it, wanted) == bestScore }
+                if (tied == 1) return best
+            }
+        }
+        return pickUnique(closeLike)?.takeIf { isCloseLabelElement(it) }
+    }
+
+    private fun isCloseLabelElement(element: ScreenElement): Boolean {
+        val fields = listOf(element.text, element.description, element.label)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return fields.any { isCloseElementLabel(it) }
+    }
+
+    /**
+     * Strict close-control element label/description:
+     * - a standalone close symbol/phrase (`×`/`✕`/`✖`/`✗`/`❌`/`X`/`叉`/`叉号`/`关闭`/`关掉`/`close`);
+     * - an explicit close verb + popup/window/button/icon/叉 structure (`关闭弹窗`, `关闭按钮`,
+     *   `关闭图标`, `关闭广告`, `关掉弹窗`, ...);
+     * - positional close targets (`右上角的叉`).
+     * Rejects multipliers/equations (`×2`/`2×`/`3×5`), ordinary words containing 叉 (`交叉`,
+     * `叉烧`) and settings rows (`关闭蓝牙`, `关闭自动更新`).
+     */
+    internal fun isCloseElementLabel(raw: String): Boolean {
+        val t = raw.trim().trim(*CLOSE_TARGET_QUOTES).trim()
+        if (t.isEmpty() || t.length > 16) return false
+        if (isExactCloseIconTarget(t)) return true
+        if (isPositionalCloseTarget(t)) return true
+        val verb = CLOSE_VERB_PREFIX.matchEntire(t)
+        if (verb != null) {
+            val rest = verb.groupValues[1].trim()
+            if (rest.isEmpty()) return true
+            if (rest == "叉" || rest == "叉号") return true
+            if (isPositionalCloseTarget(rest)) return true
+            if (isClosePopupTarget(rest)) return true
+        }
+        return EN_CLOSE_ICON.matches(t)
+    }
+
+    private fun positionalHint(text: String): String? = listOf("右上", "左上", "右下", "左下").firstOrNull {
+        text.contains(it)
+    }
+
+    private fun positionalScore(element: ScreenElement, wanted: String): Float {
+        val bounds = element.bounds ?: return Float.NEGATIVE_INFINITY
+        val cx = bounds.exactCenterX()
+        val cy = bounds.exactCenterY()
+        return when (positionalHint(wanted)) {
+            "右上" -> cx - cy
+            "左上" -> -cx - cy
+            "右下" -> cx + cy
+            "左下" -> -cx + cy
+            else -> 0f
+        }
+    }
+
     fun resolveTarget(elements: List<ScreenElement>, target: String): ScreenElement? {
         val wanted = target.trim()
         if (wanted.isEmpty()) return null

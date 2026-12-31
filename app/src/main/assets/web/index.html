@@ -1126,6 +1126,7 @@ const API = {
       case 'running':
       case 'queued':
         return 'running';
+      case 'paused':
       case 'needs_user':
         return 'warn';
       case 'cancelled':
@@ -1148,6 +1149,8 @@ const API = {
         return { text: '排队中', tone: 'running' };
       case 'running':
         return { text: '运行中', tone: 'running' };
+      case 'paused':
+        return { text: '已暂停', tone: 'warn' };
       case 'needs_user':
         return { text: '需手机处理', tone: 'warn' };
       case 'succeeded':
@@ -1173,7 +1176,7 @@ const API = {
 
   function isActiveTask(task, busy) {
     if (!task) return !!busy;
-    return !!busy || task.status === 'running' || task.status === 'queued';
+    return !!busy || task.status === 'running' || task.status === 'queued' || task.status === 'paused';
   }
 
   /* ---------- Polling & state rendering ---------- */
@@ -2362,9 +2365,11 @@ const API = {
       else if (action === 'appended') message = '已继续当前任务：' + (text || message);
       else if (action === 'replaced') message = '已判断为新任务并切换：' + (text || message);
       else if (action === 'stopped') message = message || '已终止当前任务（实时指令仍开启）';
+      else if (action === 'paused') message = message || '已暂停 · 可说继续/取消任务';
+      else if (action === 'resumed') message = message || '已继续执行';
       else if (action === 'confirmed') message = message || '已确认';
       else if (action === 'rejected') message = '未执行：' + (message || '实时指令被拒绝');
-      setLiveStatus(message, action === 'rejected' ? 'danger' : (action === 'stopped' ? 'warn' : 'ok'));
+      setLiveStatus(message, action === 'rejected' ? 'danger' : ((action === 'stopped' || action === 'paused') ? 'warn' : 'ok'));
       pollState();
     } else if (msg.type === 'error') {
       const code = typeof msg.code === 'string' ? msg.code : '';
@@ -2575,10 +2580,10 @@ const API = {
     nextLines.forEach(function (line) {
       const row = document.createElement('div');
       row.className = 'live-line';
-      const kind = line.kind === 'append' ? 'append' : (line.kind === 'stop' ? 'stop' : (line.kind === 'confirm' ? 'confirm' : 'instruction'));
+      const kind = line.kind === 'append' ? 'append' : (line.kind === 'stop' ? 'stop' : (line.kind === 'pause' ? 'pause' : (line.kind === 'resume' ? 'resume' : (line.kind === 'confirm' ? 'confirm' : 'instruction'))));
       const tag = document.createElement('span');
       tag.className = 'live-kind ' + kind;
-      tag.textContent = kind === 'append' ? '追加' : (kind === 'stop' ? '终止' : (kind === 'confirm' ? '确认' : '指令'));
+      tag.textContent = kind === 'append' ? '追加' : (kind === 'stop' ? '终止' : (kind === 'pause' ? '暂停' : (kind === 'resume' ? '继续' : (kind === 'confirm' ? '确认' : '指令'))));
       const text = document.createElement('span');
       text.className = 'live-line-text';
       text.textContent = line.text || '';
@@ -2761,8 +2766,10 @@ const API = {
       else if (action === 'appended') message = '正在继续当前任务（追加）：' + text;
       else if (action === 'replaced') message = '已判断为新任务并切换：' + text;
       else if (action === 'stopped') message = data.message || '已终止当前任务（实时指令仍开启）';
+      else if (action === 'paused') message = data.message || '已暂停 · 可说继续/取消任务';
+      else if (action === 'resumed') message = data.message || '已继续执行';
       else if (action === 'confirmed') message = data.message || ('已确认：' + text);
-      setLiveStatus(message, action === 'stopped' ? 'warn' : (action === 'rejected' ? 'danger' : 'ok'));
+      setLiveStatus(message, (action === 'stopped' || action === 'paused') ? 'warn' : (action === 'rejected' ? 'danger' : 'ok'));
       await pollState();
     } catch (err) {
       if (err.status === 401) return;

@@ -15,9 +15,18 @@ data class LoopVerdict(val stop: Boolean, val message: String? = null)
  *    screen unchanged (3 in a row), and consecutive scroll/swipe actions with no change (4 in a row).
  * 2. Repeated mutating action signatures: a length 1-3 cycle (A A, A B A B, A B C A B C) or the same
  *    signature appearing 3 times inside the recent window.
+ * 3. Repeated scroll/swipe signatures without a screen change: a length 1-3 cycle (A A, A B A B, ...)
+ *    or the same gesture appearing twice inside the recent window. A scroll/swipe that changed the
+ *    screen clears this window, so long lists can still be scrolled page by page with one gesture.
  *
- * Failed actions clear the no-progress and signature windows. Non-mutating tools (scroll/swipe for the
- * signature window, plus press_key/launch_app/wait_for/finish) never participate in signature cycles.
+ * Failed actions clear the no-progress and signature windows. Non-mutating tools (press_key/launch_app/
+ * wait_for/finish) never participate in signature cycles.
+ *
+ * Planned exploration-tree mode ([observe] with `explorationMode = true`) bypasses the fixed
+ * 3/4/3 limits: the tree guard rejects the same ineffective action on the same screen
+ * (`exploration_edge_repeat`), closes nodes with too many distinct ineffective actions
+ * (`exploration_node_exhausted`) and the global 30-action budget bounds the task. Unplanned
+ * ordinary tasks keep the original thresholds unchanged.
  */
 class LoopGuard(
     private val mutatingNoProgressLimit: Int = DEFAULT_MUTATING_NO_PROGRESS_LIMIT,
@@ -26,11 +35,13 @@ class LoopGuard(
     private val cycleMaxPeriod: Int = DEFAULT_CYCLE_MAX_PERIOD,
 ) {
     private val recentSignatures = ArrayDeque<String>()
+    private val recentScrollSignatures = ArrayDeque<String>()
     private var mutatingNoProgress = 0
     private var scrollNoProgress = 0
 
     fun reset() {
         recentSignatures.clear()
+        recentScrollSignatures.clear()
         mutatingNoProgress = 0
         scrollNoProgress = 0
     }
@@ -50,7 +61,15 @@ class LoopGuard(
         args: JsonObject,
         success: Boolean,
         screenChanged: Boolean?,
+        explorationMode: Boolean = false,
     ): LoopVerdict {
+        if (explorationMode) {
+            // Planned/exploration-tree tasks must not be cut off earlier than node exhaustion /
+            // route switching by the fixed no-progress limits; keep local counters neutral so a
+            // later fallback to ordinary mode starts clean.
+            reset()
+            return LoopVerdict(false)
+        }
         if (!success) {
             reset()
             return LoopVerdict(false)
@@ -61,8 +80,24 @@ class LoopGuard(
                 true -> {
                     scrollNoProgress = 0
                     mutatingNoProgress = 0
+                    recentScrollSignatures.clear()
                 }
-                false -> scrollNoProgress++
+                false -> {
+                    scrollNoProgress++
+                    val scrollSignature = signature(tool, args)
+                    recentScrollSignatures.addLast(scrollSignature)
+                    while (recentScrollSignatures.size > signatureWindow) {
+                        recentScrollSignatures.removeFirst()
+                    }
+                    detectScrollCycle()?.let { return LoopVerdict(true, it) }
+                    val scrollOccurrences = recentScrollSignatures.count { it == scrollSignature }
+                    if (scrollOccurrences >= SCROLL_REPEATED_SIGNATURE_LIMIT) {
+                        return LoopVerdict(
+                            true,
+                            "检测到重复滑动「$tool」已出现 $scrollOccurrences 次且界面没有变化，已停止以避免循环。",
+                        )
+                    }
+                }
                 null -> Unit
             }
             if (scrollNoProgress >= scrollNoProgressLimit) {
@@ -75,6 +110,7 @@ class LoopGuard(
             true -> {
                 mutatingNoProgress = 0
                 scrollNoProgress = 0
+                recentScrollSignatures.clear()
             }
             false -> mutatingNoProgress++
             null -> Unit
@@ -94,8 +130,25 @@ class LoopGuard(
         return LoopVerdict(false)
     }
 
-    private fun detectCycle(): String? {
-        val list = recentSignatures.toList()
+    private fun detectCycle(): String? = detectCycleIn(recentSignatures)
+
+    private fun detectScrollCycle(): String? {
+        val list = recentScrollSignatures.toList()
+        for (period in 1..cycleMaxPeriod) {
+            val doubled = period * 2
+            if (list.size < doubled) continue
+            val first = list.subList(list.size - doubled, list.size - period)
+            val second = list.subList(list.size - period, list.size)
+            if (first == second) {
+                val names = second.joinToString(" → ") { it.substringBefore(':') }
+                return "检测到重复动作循环（$names），界面没有变化，已停止以避免循环。"
+            }
+        }
+        return null
+    }
+
+    private fun detectCycleIn(signatures: ArrayDeque<String>): String? {
+        val list = signatures.toList()
         for (period in 1..cycleMaxPeriod) {
             val doubled = period * 2
             if (list.size < doubled) continue
@@ -115,6 +168,7 @@ class LoopGuard(
         const val DEFAULT_SIGNATURE_WINDOW = 8
         const val DEFAULT_CYCLE_MAX_PERIOD = 3
         const val REPEATED_SIGNATURE_LIMIT = 3
+        const val SCROLL_REPEATED_SIGNATURE_LIMIT = 2
         val MUTATING_TOOLS: Set<String> = setOf("tap", "long_press", "type", "clear_text", "open_url", "set_toggle")
         val SCROLL_TOOLS: Set<String> = setOf("scroll", "swipe")
 

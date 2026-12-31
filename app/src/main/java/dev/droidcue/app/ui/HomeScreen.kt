@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,9 +51,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.droidcue.app.accessibility.DroidCueAccessibilityService
 import dev.droidcue.app.data.TaskSource
+import dev.droidcue.app.data.VoiceLine
 import dev.droidcue.app.realtime.GeminiLiveProtocol
+import dev.droidcue.app.task.LiveRouteResult
 import dev.droidcue.app.task.SubmitResult
+import dev.droidcue.app.voice.VoiceCommandRouter
 import dev.droidcue.app.voice.VoiceMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(
@@ -73,8 +81,10 @@ fun HomeScreen(
         vm.container.realtimeSessionManager.resolveApiKey(settings).isNotBlank() &&
         GeminiLiveProtocol.validateModelName(settings.realtimeModel.trim()) == null
     val serviceConnected = DroidCueAccessibilityService.connected.collectAsStateWithLifecycle().value
+    val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var focused by remember { mutableStateOf(false) }
+    val activeRouteMutex = remember { Mutex() }
 
     LaunchedEffect(voice.dictationText) {
         val text = voice.dictationText
@@ -262,16 +272,101 @@ fun HomeScreen(
                             if (vm.container.voiceManager.state.value.mode == VoiceMode.DICTATION) {
                                 vm.container.voiceManager.stopDictation()
                             }
-                            ensureNotification {
-                                when (val result = vm.container.taskEngine.submit(text, TaskSource.APP)) {
-                                    is SubmitResult.Started -> {
-                                        input = ""
-                                        onStartRun()
+                            val active = vm.container.taskEngine.current.value?.takeIf { it.isActive }
+                            if (active != null) {
+                                // Active task (including paused): route through the shared live router so
+                                // pause/resume/cancel and pause->new-instruction supersede stay consistent.
+                                ensureNotification {
+                                    scope.launch {
+                                        // Single-flight: a double-tap while a route is in flight is dropped.
+                                        if (!activeRouteMutex.tryLock()) return@launch
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    vm.container.liveInstructionRouter.routeActive(
+                                                        active = active,
+                                                        text = text,
+                                                        source = TaskSource.APP,
+                                                        voiceLine = VoiceLine(text, "instruction"),
+                                                    )
+                                                }.getOrElse { error ->
+                                                    LiveRouteResult.Error(error.message?.takeIf { it.isNotBlank() } ?: "指令发送失败")
+                                                }
+                                            }
+                                            var started = false
+                                            when (result) {
+                                                is LiveRouteResult.Started -> {
+                                                    val label = dev.droidcue.app.context.ContextIntentLabels.fromReason(result.reason)
+                                                    vm.showToast(if (label != null) "已开始执行 · $label" else "已开始执行")
+                                                    input = ""
+                                                    started = true
+                                                }
+                                                is LiveRouteResult.Replaced -> {
+                                                    vm.showToast("已切换并开始新任务")
+                                                    input = ""
+                                                    started = true
+                                                }
+                                                is LiveRouteResult.Appended -> {
+                                                    vm.showToast("已追加到当前任务")
+                                                    input = ""
+                                                }
+                                                is LiveRouteResult.Paused -> {
+                                                    vm.showToast("已暂停 · 可说继续或终止操作")
+                                                    input = ""
+                                                }
+                                                is LiveRouteResult.Resumed -> {
+                                                    vm.showToast("已继续执行")
+                                                    input = ""
+                                                }
+                                                is LiveRouteResult.Stopped -> {
+                                                    vm.showToast("已终止当前任务")
+                                                    input = ""
+                                                }
+                                                is LiveRouteResult.Busy -> vm.showToast(result.message)
+                                                is LiveRouteResult.Error -> vm.showToast(result.message)
+                                                LiveRouteResult.Cancelled -> Unit
+                                            }
+                                            if (started) onStartRun()
+                                        } finally {
+                                            activeRouteMutex.unlock()
+                                        }
                                     }
-                                    is SubmitResult.Busy -> vm.showToast("当前有任务正在执行，请先等待或终止它")
-                                    is SubmitResult.Cancelled -> vm.showToast(result.message)
-                                    is SubmitResult.PersistenceUnavailable -> vm.showToast(result.message)
-                                    is SubmitResult.Error -> vm.showToast(result.message)
+                                }
+                            } else {
+                                val control = VoiceCommandRouter.classify(text, isFinal = true)
+                                if (control == VoiceCommandRouter.ControlCommand.CANCEL ||
+                                    control == VoiceCommandRouter.ControlCommand.PAUSE
+                                ) {
+                                    vm.showToast("当前没有正在执行的任务")
+                                    return@PrimaryButton
+                                }
+                                ensureNotification {
+                                    // Conservative sync-only resolution (T0/T1/T2, no T3 model call on the UI thread).
+                                    val decision = vm.container.contextInstructionResolver.resolveIdleConservative(text)
+                                    if (decision.kind == dev.droidcue.app.context.ContextRouteKind.REJECTED) {
+                                        vm.showToast(decision.errorMessage ?: "指令无法执行")
+                                    } else {
+                                        val continuation = decision.kind == dev.droidcue.app.context.ContextRouteKind.CONTINUATION
+                                        when (val result = vm.container.taskEngine.submit(
+                                            text,
+                                            TaskSource.APP,
+                                            continuedFromTaskId = decision.continuedFromTaskId.takeIf { continuation },
+                                            contextBlock = decision.contextBlock.takeIf { continuation },
+                                            contextIntent = decision.intent?.name.takeIf { continuation },
+                                            resolvedPreviousPackage = decision.previousPackage.takeIf {
+                                                decision.kind == dev.droidcue.app.context.ContextRouteKind.PREVIOUS_APP
+                                            },
+                                        )) {
+                                            is SubmitResult.Started -> {
+                                                input = ""
+                                                onStartRun()
+                                            }
+                                            is SubmitResult.Busy -> vm.showToast("当前有任务正在执行，请先等待或终止它")
+                                            is SubmitResult.Cancelled -> vm.showToast(result.message)
+                                            is SubmitResult.PersistenceUnavailable -> vm.showToast(result.message)
+                                            is SubmitResult.Error -> vm.showToast(result.message)
+                                        }
+                                    }
                                 }
                             }
                         },

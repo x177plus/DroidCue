@@ -6,6 +6,12 @@ import dev.droidcue.app.agent.AgentCallbacks
 import dev.droidcue.app.agent.AgentEngine
 import dev.droidcue.app.agent.AgentLoopPolicy
 import dev.droidcue.app.agent.AgentOutcome
+import dev.droidcue.app.agent.TaskMemoryPolicy
+import dev.droidcue.app.context.ContextIntent
+import dev.droidcue.app.context.ContextScreenBridge
+import dev.droidcue.app.context.ContextScreenSnapshot
+import dev.droidcue.app.context.ContextStateRepository
+import dev.droidcue.app.context.DbContextStatePersistence
 import dev.droidcue.app.data.AppDatabase
 import dev.droidcue.app.data.AuditEntry
 import dev.droidcue.app.data.RecordItem
@@ -30,6 +36,7 @@ import dev.droidcue.app.workflow.AutomationResolution
 import dev.droidcue.app.workflow.RunStart
 import dev.droidcue.app.workflow.WorkflowRunner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +71,8 @@ data class ActiveTaskState(
     val finishedAt: Long? = null,
     val pendingUserType: String? = null,
     val pendingUserMessage: String? = null,
+    /** Paused at a safe boundary: still active and holding the execution lock; same taskId resumes. */
+    val paused: Boolean = false,
     val workflowId: String? = null,
     val workflowVersion: Int? = null,
     val sessionId: String? = null,
@@ -73,6 +82,10 @@ data class ActiveTaskState(
     val pendingVerify: Boolean = false,
     /** H14-03: data generation frozen when this task started; UI repair drafts carry it. */
     val dataEpoch: Long = 0L,
+    /** Contextual follow-up task that continued/retried a previous task (null for new tasks). */
+    val continuedFromTaskId: String? = null,
+    /** Context route intent name for observability ("RETRY_TASK" etc.); null for independent tasks. */
+    val contextIntent: String? = null,
 ) {
     val isActive: Boolean
         get() = status == TaskStatus.RUNNING || status == TaskStatus.QUEUED
@@ -204,8 +217,35 @@ class TaskEngine(
     private val mcpIdempotencyStore: McpIdempotencyStore? = null,
     /** H12-03: durable cancellation journal used when SQLite cancel writes all fail. */
     private val cancelMarkerJournal: CancelMarkerJournal = SharedPrefsCancelMarkerJournal(context),
+    /** Optional context screen provider override (tests); default reads the accessibility service. */
+    private val contextScreenProvider: () -> ContextScreenSnapshot? = { ContextScreenBridge.current() },
+    /** Monotonic clock for the pause gate (same domain as AgentEngine.elapsedClock). */
+    private val pauseGateClock: () -> Long = { SystemClock.elapsedRealtime() },
 ) : DataClearBarrier {
     private val _current = MutableStateFlow<ActiveTaskState?>(null)
+    /** Cooperative pause gate checked by AgentEngine before model calls/action dispatch/waits. */
+    private val pauseGate = TaskPauseGate(clock = pauseGateClock)
+    /** Test hook: bounded wait for a superseded paused task to release the execution gate. */
+    @Volatile internal var pausedSupersedeWaitMs: Long = 1800L
+    /** Progress text to restore when a paused task resumes (guarded by instanceBinding lock). */
+    private var progressBeforePause: String? = null
+    /** Fused, overwrite-only context snapshot store (memory + single-row DB). */
+    val contextState: ContextStateRepository = ContextStateRepository(
+        persistence = DbContextStatePersistence(db),
+        epochProvider = { currentDataEpoch() },
+    )
+    private fun currentContextScreen(): ContextScreenSnapshot? =
+        runCatching { contextScreenProvider() }.getOrNull()
+    private fun contextIntentOf(name: String?): ContextIntent? = name?.let { raw ->
+        ContextIntent.entries.firstOrNull { it.name == raw }
+    }
+    private fun isContinuationIntent(intent: ContextIntent?): Boolean = intent != null &&
+        intent in setOf(
+            ContextIntent.RETRY_TASK,
+            ContextIntent.CONTINUE_TASK,
+            ContextIntent.ADJUST_ACTION,
+            ContextIntent.MODIFY_INSTRUCTION,
+        )
     val current: StateFlow<ActiveTaskState?> = _current.asStateFlow()
     /**
      * M19-03: observable cancellation-protection state version. It changes whenever a
@@ -643,6 +683,8 @@ class TaskEngine(
     )
 
     init {
+        // Confirmation waits follow the task pause gate: paused time never expires the dialog.
+        confirmationManager.attachPauseGate(pauseGate)
         // H17-04: persistent generation must load (or be confirmed absent after migration)
         // before any recovery or write path becomes available; failure stays retryable/fail-closed.
         attemptLoadDataEpoch()
@@ -936,6 +978,8 @@ class TaskEngine(
         markCancelling = { current, source ->
             cancelRequested = true
             cancelReason = source
+            // Cancellation wakes a paused task so the gate owner exits before any next step.
+            pauseGate.wake()
             _current.value = current.copy(progress = "正在终止…", cancelReason = source)
         },
         cancelJob = { job -> job?.cancel() },
@@ -2939,6 +2983,134 @@ class TaskEngine(
     val isBusy: Boolean
         get() = _current.value?.isActive == true
 
+    private val manualInputHoldLock = Any()
+    private var manualInputHold: CompletableDeferred<Unit>? = null
+
+    /**
+     * Pauses agent step execution while the user types a command in the floating bar input.
+     * The returned lambda is idempotent and resumes only this hold.
+     */
+    fun holdManualInput(): () -> Unit {
+        val gate = CompletableDeferred<Unit>()
+        val previous = synchronized(manualInputHoldLock) {
+            val old = manualInputHold
+            manualInputHold = gate
+            old
+        }
+        previous?.complete(Unit)
+        val released = java.util.concurrent.atomic.AtomicBoolean(false)
+        return {
+            if (released.compareAndSet(false, true)) {
+                synchronized(manualInputHoldLock) {
+                    if (manualInputHold === gate) manualInputHold = null
+                }
+                gate.complete(Unit)
+            }
+        }
+    }
+
+    suspend fun awaitManualInputHold() {
+        synchronized(manualInputHoldLock) { manualInputHold }?.await()
+    }
+
+    /**
+     * Suspends the active task at the gate's next safe boundary (before a model call, action
+     * dispatch or between wait slices). Pause keeps the task active and holding the execution
+     * lock; it never reaches a terminal state and resumes with the same taskId.
+     */
+    private suspend fun awaitPauseGate() {
+        pauseGate.awaitResumed()
+        if (cancelRequested) throw kotlinx.coroutines.CancellationException("cancelled_by_user")
+    }
+
+    /** True while the active task (optionally the exact [taskId]) is paused. */
+    fun isTaskPaused(taskId: String? = null): Boolean {
+        val current = _current.value ?: return false
+        if (!current.isActive || !current.paused) return false
+        return taskId.isNullOrBlank() || current.id == taskId
+    }
+
+    /**
+     * Pauses the exact active agent task. Returns true when the task is paused (or already paused).
+     * Workflow runs are not supported yet and return false without changing state.
+     */
+    fun pauseActiveTask(expectedId: String? = null, source: String = "voice_pause"): Boolean {
+        val target = expectedId?.takeIf { it.isNotBlank() }
+        val pausedId: String = instanceBinding.withLock {
+            val current = _current.value ?: return@withLock ""
+            if (!current.isActive) return@withLock ""
+            if (target != null && current.id != target) return@withLock ""
+            // Automation/workflow runs have their own deterministic loop (pause not wired yet).
+            if (current.workflowId != null) return@withLock ""
+            if (cancelRequested || current.cancelReason != null) return@withLock ""
+            if (current.paused) return@withLock current.id
+            progressBeforePause = current.progress
+            pauseGate.pause()
+            _current.value = current.copy(
+                paused = true,
+                progress = PAUSED_PROGRESS,
+            )
+            current.id
+        }
+        if (pausedId.isEmpty()) return false
+        TaskForegroundService.update(
+            context, "DroidCue · 已暂停", "已暂停 · 可说继续/取消任务", ownerId = pausedId,
+        )
+        return true
+    }
+
+    /**
+     * Resumes the exact paused active task (same taskId, same step sequence/context) and restores
+     * the progress text that was visible before the pause. Returns false when not paused.
+     */
+    fun resumePausedTask(expectedId: String? = null, source: String = "voice_resume"): Boolean {
+        val target = expectedId?.takeIf { it.isNotBlank() }
+        var resumedId = ""
+        var restored = "继续执行"
+        instanceBinding.withLock {
+            val current = _current.value ?: return@withLock
+            if (!current.isActive || !current.paused) return@withLock
+            if (target != null && current.id != target) return@withLock
+            if (cancelRequested) return@withLock
+            restored = progressBeforePause?.takeIf { it.isNotBlank() } ?: "继续执行"
+            progressBeforePause = null
+            pauseGate.resume()
+            _current.value = current.copy(paused = false, progress = restored)
+            resumedId = current.id
+        }
+        if (resumedId.isEmpty()) return false
+        TaskForegroundService.update(
+            context, "DroidCue · 正在执行", restored.take(64), ownerId = resumedId,
+        )
+        return true
+    }
+
+    /**
+     * Terminates a paused task because a new instruction supersedes it. The task finishes with
+     * CANCELLED + [PAUSED_SUPERSEDED_REASON] and its fused ContextState (last action/goal/failure)
+     * stays available for the new instruction's contextual routing. Waits (bounded) until the
+     * cancelled instance releases the execution gate so normal task routing can proceed.
+     */
+    suspend fun cancelPausedTaskForNewInstruction(
+        expectedId: String,
+        reason: String = PAUSED_SUPERSEDED_REASON,
+        waitMs: Long = 1800L,
+    ): Boolean {
+        val active = _current.value
+        if (active == null || active.id != expectedId || !active.isActive) return false
+        cancelExact(expectedId, reason)
+        val deadlineNanos = System.nanoTime() + waitMs.coerceAtLeast(0L) * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
+            val cur = _current.value
+            val currentActive = cur != null && cur.isActive
+            if (!currentActive && !executionGate.isHeld()) return true
+            if (currentActive && cur?.id != expectedId) return true
+            delay(20)
+        }
+        val cur = _current.value
+        return cur == null || cur.id != expectedId || !cur.isActive
+    }
+
     fun submit(
         instruction: String,
         source: TaskSource,
@@ -2950,12 +3122,22 @@ class TaskEngine(
         frozenEpoch: Long? = null,
         startGuard: (() -> String?)? = null,
         liveCommitGuard: (() -> String?)? = null,
+        /** Contextual follow-up: previous task id + minimal untrusted anchor block. */
+        continuedFromTaskId: String? = null,
+        contextBlock: String? = null,
+        contextIntent: String? = null,
+        /** T1 resolver anchor passed through so execution never recomputes a different app stack. */
+        resolvedPreviousPackage: String? = null,
     ): SubmitResult = submitInternal(
         instruction, source, clientName, voiceLine, workflowId, workflowVersion, sessionId,
         clearDeferredOwnerId = null,
         frozenEpoch = frozenEpoch,
         startGuard = startGuard,
         liveCommitGuard = liveCommitGuard,
+        continuedFromTaskId = continuedFromTaskId,
+        contextBlock = contextBlock,
+        contextIntent = contextIntent,
+        resolvedPreviousPackage = resolvedPreviousPackage,
     )
 
     /**
@@ -3685,6 +3867,11 @@ class TaskEngine(
         frozenEpoch: Long? = null,
         /** H16-04: live-instruction session guard evaluated inside the admission write barrier. */
         liveCommitGuard: (() -> String?)? = null,
+        continuedFromTaskId: String? = null,
+        contextBlock: String? = null,
+        contextIntent: String? = null,
+        /** T1 resolver anchor passed through so execution never recomputes a different app stack. */
+        resolvedPreviousPackage: String? = null,
     ): SubmitResult {
         // H10-01: freeze the data generation BEFORE reading any persisted workflow definition and
         // never re-acquire it in later stages (pending ticket/admission/runner/first publish).
@@ -3822,6 +4009,8 @@ class TaskEngine(
             sessionId = sessionId,
             maxDurationMs = maxDurationMs,
             dataEpoch = startEpoch,
+            continuedFromTaskId = continuedFromTaskId,
+            contextIntent = contextIntent,
         )
         val rec = TaskRecord(
             id = id,
@@ -3835,6 +4024,7 @@ class TaskEngine(
             workflowId = workflowId,
             workflowVersion = workflowVersion,
             sessionId = sessionId,
+            continuedFromTaskId = continuedFromTaskId,
         )
         // H6-02: register per-instance start admission BEFORE the DB pre-publish window; a cancel
         // arriving while admission persists can revoke this exact ticket and mark the row CANCELLED.
@@ -3976,6 +4166,8 @@ class TaskEngine(
                             cancelRequested = false
                             cancelReason = null
                             taskHandling = "ai"
+                            pauseGate.reset()
+                            progressBeforePause = null
                             if (source != TaskSource.MCP) clearUserAttentionHold() else attentionHold.invalidateTerminalTokens()
                             runJob = null
                             runJobOwnerId = null
@@ -4040,7 +4232,18 @@ class TaskEngine(
                 }
             }
             val startedJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                runTask(id, trimmed, source, maxDurationMs, startEpoch)
+                runTask(
+                    id = id,
+                    instruction = trimmed,
+                    source = source,
+                    maxDurationMs = maxDurationMs,
+                    epoch = startEpoch,
+                    sessionId = sessionId,
+                    continuedFromTaskId = continuedFromTaskId,
+                    contextBlock = contextBlock,
+                    contextIntent = contextIntent,
+                    resolvedPreviousPackage = resolvedPreviousPackage,
+                )
             }
             instanceBinding.withLock {
                 if (instanceBinding.activeTaskId() == id) {
@@ -4729,6 +4932,10 @@ class TaskEngine(
         frozenEpoch: Long? = null,
         startGuard: (() -> String?)? = null,
         liveCommitGuard: (() -> String?)? = null,
+        continuedFromTaskId: String? = null,
+        contextBlock: String? = null,
+        contextIntent: String? = null,
+        resolvedPreviousPackage: String? = null,
     ): SubmitResult =
         submit(
             instruction,
@@ -4738,6 +4945,10 @@ class TaskEngine(
             frozenEpoch = frozenEpoch,
             startGuard = startGuard,
             liveCommitGuard = liveCommitGuard,
+            continuedFromTaskId = continuedFromTaskId,
+            contextBlock = contextBlock,
+            contextIntent = contextIntent,
+            resolvedPreviousPackage = resolvedPreviousPackage,
         )
 
     private suspend fun runTask(
@@ -4746,6 +4957,11 @@ class TaskEngine(
         source: TaskSource,
         maxDurationMs: Long? = null,
         epoch: Long? = null,
+        sessionId: String? = null,
+        continuedFromTaskId: String? = null,
+        contextBlock: String? = null,
+        contextIntent: String? = null,
+        resolvedPreviousPackage: String? = null,
     ) {
         // H18-01/H19-03: first execution entry waits for any in-progress clear transaction to
         // settle and re-checks under the write lock; a provisional freeze (clear may fail) must
@@ -4783,8 +4999,29 @@ class TaskEngine(
             }
             return
         }
+        val parsedIntent = contextIntentOf(contextIntent)
+        val continuation = continuedFromTaskId != null || isContinuationIntent(parsedIntent)
+        if (epoch != null) {
+            runCatching {
+                contextState.beginTask(
+                    taskId = id,
+                    instruction = instruction,
+                    source = source.wire,
+                    sessionId = sessionId,
+                    epoch = epoch,
+                    continuation = continuation,
+                    intent = parsedIntent,
+                    screen = currentContextScreen(),
+                    now = System.currentTimeMillis(),
+                )
+            }
+        }
         val callbacks = AgentCallbacks(
             isCancelled = { cancelRequested },
+            beforeStep = {
+                awaitManualInputHold()
+                awaitPauseGate()
+            },
             awaitConfirmation = { request ->
                 updateProgress("等待你确认：${request.action}")
                 val tagged = request.copy(taskId = id)
@@ -4801,9 +5038,26 @@ class TaskEngine(
                     val current = _current.value
                     if (current != null && current.id == id) {
                         _current.value = current.copy(steps = synchronized(stepsLock) { steps.toList() })
-                        TaskForegroundService.update(
-                            context, "DroidCue · 正在执行", step.actionSummary.take(64), ownerId = id,
-                        )
+                        // A step completing while paused must never overwrite the paused title.
+                        if (!current.paused) {
+                            TaskForegroundService.update(
+                                context, "DroidCue · 正在执行", step.actionSummary.take(64), ownerId = id,
+                            )
+                        }
+                    }
+                    if (epoch != null) {
+                        runCatching {
+                            contextState.fuseStep(
+                                taskId = id,
+                                instruction = instruction,
+                                source = source.wire,
+                                sessionId = sessionId,
+                                epoch = epoch,
+                                step = step,
+                                screen = currentContextScreen(),
+                                now = System.currentTimeMillis(),
+                            )
+                        }
                     }
                 }
             },
@@ -4856,6 +5110,11 @@ class TaskEngine(
                 instruction,
                 callbacks,
                 maxDurationMs ?: AgentLoopPolicy.TASK_MAX_DURATION_MS,
+                contextBlock = contextBlock,
+                pauseGate = pauseGate,
+                resolvedPreviousPackage = resolvedPreviousPackage,
+                allowTaskMemory = TaskMemoryPolicy.allowsSource(source),
+                dataEpoch = epoch,
             )
         } catch (e: CancellationException) {
             AgentOutcome.Cancelled(cancelReason ?: "cancelled_by_user")
@@ -4871,6 +5130,11 @@ class TaskEngine(
         instanceBinding.withLock {
             val current = _current.value ?: return@withLock
             if (!current.isActive) return@withLock
+            if (current.paused) {
+                // Keep the paused label visible while suspending; resume restores this progress.
+                progressBeforePause = text
+                return@withLock
+            }
             _current.value = current.copy(progress = text)
             TaskForegroundService.update(
                 context, "DroidCue · 正在执行", text.take(64), ownerId = current.id,
@@ -4995,11 +5259,18 @@ class TaskEngine(
                     errorCode = errorCode,
                     steps = stepList,
                     handling = taskHandling,
+                    exploreTree = when (outcome) {
+                        is AgentOutcome.Success -> outcome.exploreTree
+                        is AgentOutcome.NeedsUser -> outcome.exploreTree
+                        is AgentOutcome.Failed -> outcome.exploreTree
+                        is AgentOutcome.Cancelled -> outcome.exploreTree
+                    },
                 )
                 recToSave = recLocal
                 if (latest.isActive && !attentionHold.isDismissed(id)) {
                     val finishedState = latest.copy(
                         status = terminalStatus,
+                        paused = false,
                         progress = when (terminalStatus) {
                             TaskStatus.SUCCEEDED -> "已完成并已回读验证"
                             TaskStatus.DONE_UNVERIFIED -> "已执行"
@@ -5028,6 +5299,9 @@ class TaskEngine(
                     runJob = null
                     runJobOwnerId = null
                 }
+                // A terminal instance never leaves a stale pause state for the next task.
+                pauseGate.reset()
+                progressBeforePause = null
             }
             Unit
         }
@@ -5086,6 +5360,36 @@ class TaskEngine(
                 }
             }
             if (!retryFinalizeSave) break
+        }
+        val contextEpoch = epoch
+        val contextScreen = if (contextEpoch != null) currentContextScreen() else null
+        if (contextEpoch != null) {
+            synchronized(dataWriteLock) {
+                if (dataEpochLoaded && contextEpoch == dataClearEpoch) {
+                    val rec = recToSave
+                    if (rec != null) {
+                        runCatching {
+                            contextState.fuseTerminal(
+                                taskId = id,
+                                instruction = rec.instruction,
+                                source = rec.source,
+                                sessionId = rec.sessionId,
+                                epoch = contextEpoch,
+                                status = rec.status,
+                                errorCode = rec.errorCode ?: pendingType
+                                    ?: rec.cancelReason?.takeIf { rec.status == TaskStatus.CANCELLED },
+                                error = rec.error
+                                    ?: pendingMessage
+                                    ?: rec.cancelReason?.takeIf { rec.status == TaskStatus.CANCELLED }
+                                        ?.let { cancelReasonLabel(it) },
+                                pending = pendingMessage ?: pendingType,
+                                screen = contextScreen,
+                                now = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                }
+            }
         }
         endCancellingProtection(id, terminalCancelToken)
         // L8-01 residual: preliminary terminal status read; the hook exposes the exact
@@ -5157,6 +5461,7 @@ class TaskEngine(
             if (current != null && current.id == expectedId) {
                 cancelRequested = true
                 cancelReason = "data_cleared"
+                pauseGate.wake()
                 _current.value = current.copy(progress = "正在终止…", cancelReason = "data_cleared")
                 if (runJobOwnerId == expectedId) {
                     jobToCancel = runJob
@@ -5478,6 +5783,10 @@ class TaskEngine(
         frozenEpoch: Long? = null,
         /** H16-04: session/token validity check re-evaluated across waits and final commit. */
         shouldContinue: () -> Boolean = { true },
+        continuedFromTaskId: String? = null,
+        contextBlock: String? = null,
+        contextIntent: String? = null,
+        resolvedPreviousPackage: String? = null,
     ): SubmitResult {
         val routeEpoch = frozenEpoch
             ?: _current.value?.takeIf { it.id == activeTaskId }?.dataEpoch
@@ -5535,6 +5844,10 @@ class TaskEngine(
             frozenEpoch = routeEpoch,
             startGuard = { liveGuardReason() },
             liveCommitGuard = { liveCommitGuardReason() },
+            continuedFromTaskId = continuedFromTaskId,
+            contextBlock = contextBlock,
+            contextIntent = contextIntent,
+            resolvedPreviousPackage = resolvedPreviousPackage,
         )
     }
 
@@ -5629,6 +5942,7 @@ class TaskEngine(
                         // H16-03: the persisted generation advanced atomically inside the clear
                         // transaction; the in-memory barrier adopts exactly that value.
                         dataClearEpoch = clearedEpoch ?: (dataClearEpoch + 1L)
+                        contextState.invalidateForDataClear()
                         activeId = _current.value?.takeIf { it.isActive }?.id
                         clearAllPendingStartsLocked()
                         pendingCompensations.clear()
@@ -7151,7 +7465,8 @@ class TaskEngine(
         val last = active.steps.lastOrNull()
         return McpTaskStatus(
             taskId = taskId,
-            status = taskStatusWire(active.status),
+            // Paused is a non-terminal wire state while the task keeps its execution lock.
+            status = if (active.paused) PAUSED_WIRE_STATUS else taskStatusWire(active.status),
             instruction = active.instruction,
             progressStep = active.steps.size,
             lastAction = last?.actionSummary ?: active.progress,
@@ -7623,6 +7938,12 @@ class TaskEngine(
     companion object {
         private const val IDLE_DISPATCH_MAX_LOOPS = 64
         private const val DEFERRED_TERMINAL_OWNER_LIMIT = 128
+        /** User-facing progress label while a task is paused. */
+        const val PAUSED_PROGRESS = "已暂停 · 可说继续/取消任务"
+        /** McpTaskStatus wire value for a paused (non-terminal) active task. */
+        const val PAUSED_WIRE_STATUS = "paused"
+        /** Cancel reason when a paused task is superseded by a new live instruction. */
+        const val PAUSED_SUPERSEDED_REASON = "paused_superseded_by_new_instruction"
 
         fun taskStatusWire(status: TaskStatus): String = status.wire
 
@@ -7637,6 +7958,7 @@ class TaskEngine(
             "web_live_exit" -> "退出网页实时指令"
             "voice_exit" -> "退出实时指令"
             "live_replaced" -> "实时新指令替换了当前任务"
+            PAUSED_SUPERSEDED_REASON -> "暂停后收到新指令，任务已终止"
             "confirmation_rejected" -> "你拒绝了确认"
             "confirmation_timeout" -> "60 秒未确认，已自动拒绝"
             "take_over" -> "已交给你自己操作"

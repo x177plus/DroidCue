@@ -902,6 +902,8 @@ private fun LiveTaskBlock(
                     val (kindLabel, kindTone) = when (line.kind) {
                         "append" -> "追加指令" to PillTone.INK
                         "stop" -> "终止指令" to PillTone.DANGER
+                        "pause" -> "暂停指令" to PillTone.WARN
+                        "resume" -> "继续指令" to PillTone.CUE
                         "confirm" -> "确认" to PillTone.CUE
                         else -> "指令" to PillTone.NEUTRAL
                     }
@@ -997,6 +999,8 @@ private fun RecordDetailContent(
                     val (kindLabel, kindTone) = when (line.kind) {
                         "stop" -> "终止指令" to PillTone.DANGER
                         "append" -> "追加指令" to PillTone.INK
+                        "pause" -> "暂停指令" to PillTone.WARN
+                        "resume" -> "继续指令" to PillTone.CUE
                         else -> "指令" to PillTone.NEUTRAL
                     }
                     Box(Modifier.width(78.dp)) {
@@ -1061,6 +1065,25 @@ private fun RecordDetailContent(
                 fontSize = 11.sp,
                 lineHeight = 17.sp,
                 color = DroidCueColors.muted,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+
+
+    if (!item.exploreTree.isNullOrBlank()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("探索路径", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DroidCueColors.ink)
+            Text("已访问界面与尝试分支", fontFamily = MonoFamily, fontSize = 11.sp, color = DroidCueColors.muted)
+        }
+        Spacer(Modifier.height(8.dp))
+        SectionCard(padding = androidx.compose.foundation.layout.PaddingValues(13.dp)) {
+            Text(
+                item.exploreTree,
+                fontFamily = MonoFamily,
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = DroidCueColors.inkSoft,
             )
         }
         Spacer(Modifier.height(12.dp))

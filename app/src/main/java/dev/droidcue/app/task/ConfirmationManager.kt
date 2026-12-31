@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ConfirmationChoice {
@@ -106,6 +107,26 @@ class ConfirmationManager(
     private var deferred: CompletableDeferred<ConfirmationChoice>? = null
     private var activeRequest: ConfirmationRequest? = null
     @Volatile private var activeDeadlineAt: Long = 0L
+    /**
+     * Optional task pause gate. While paused the confirmation countdown freezes: paused time is
+     * excluded from the deadline (approval while paused is not rejected as expired, and a paused
+     * dialog never times out until its remaining active time runs out after resume).
+     */
+    @Volatile private var pauseGate: TaskPauseGate? = null
+
+    /** Wires the shared task pause gate (called by TaskEngine; null in standalone tests). */
+    fun attachPauseGate(gate: TaskPauseGate?) {
+        pauseGate = gate
+    }
+
+    private fun pausedTotalMs(): Long = pauseGate?.pausedMs() ?: 0L
+
+    /** Remaining active (pause-excluded) time for the installed request, or 0 when none. */
+    private fun remainingActiveMsLocked(now: Long = clock()): Long {
+        val deadline = activeDeadlineAt
+        if (deadline <= 0L) return 0L
+        return (deadline - (now - pausedTotalMs())).coerceAtLeast(0L)
+    }
 
     /** Test hook simulating an async audit/progress delay between pre-check and install lock. */
     @Volatile
@@ -138,7 +159,6 @@ class ConfirmationManager(
         if (waitMsFor(request, clock()) <= 0L) return ConfirmationChoice.TIMEOUT
         val installed = request.copy(instanceId = "ci-$instancePrefix-${instanceCounter.incrementAndGet()}")
         var superseded: CompletableDeferred<ConfirmationChoice>? = null
-        var installWaitMs = 0L
         var installExpired = false
         var attempt = 0
         while (true) {
@@ -180,8 +200,8 @@ class ConfirmationManager(
                         superseded = deferred?.takeIf { !it.isCompleted }
                         deferred = waiter
                         activeRequest = installed
-                        activeDeadlineAt = installNow + wait
-                        installWaitMs = wait
+                        // Deadline lives in the pause-excluded clock domain (now - pausedTotal).
+                        activeDeadlineAt = (installNow - pausedTotalMs()) + wait
                         _pending.value = installed
                         stateVersionCounter.incrementAndGet()
                     }
@@ -202,18 +222,61 @@ class ConfirmationManager(
         }
         // Recompute once more right before waiting: cancelCheck/timeout diagnostics may have
         // consumed the remaining budget after installation.
-        val remainingWaitMs = synchronized(lock) {
-            if (activeRequest?.instanceId != installed.instanceId) 0L
-            else (activeDeadlineAt - clock()).coerceAtLeast(0L)
-        }
-        if (remainingWaitMs <= 0L) {
-            if (waiter.isCompleted) return waiter.await()
-            if (timeoutInstance(installed.instanceId)) return ConfirmationChoice.TIMEOUT
-            return waiter.await()
-        }
-        return try {
-            withTimeoutOrNull(minOf(installWaitMs, remainingWaitMs)) { waiter.await() }
-                ?: ConfirmationChoice.TIMEOUT
+        var choice: ConfirmationChoice? = null
+        try {
+            while (choice == null) {
+                val remainingWaitMs = synchronized(lock) {
+                    if (activeRequest?.instanceId != installed.instanceId) 0L
+                    else remainingActiveMsLocked()
+                }
+                if (remainingWaitMs <= 0L) {
+                    choice = if (waiter.isCompleted) {
+                        waiter.await()
+                    } else if (timeoutInstance(installed.instanceId)) {
+                        ConfirmationChoice.TIMEOUT
+                    } else {
+                        waiter.await()
+                    }
+                    continue
+                }
+                val pausedBefore = pausedTotalMs()
+                val outcome = withTimeoutOrNull(remainingWaitMs) { waiter.await() }
+                if (outcome != null) {
+                    choice = outcome
+                    continue
+                }
+                val pausedAfter = pausedTotalMs()
+                val gate = pauseGate
+                val gatePaused = gate?.isPaused == true
+                val activeRemaining = synchronized(lock) {
+                    if (activeRequest?.instanceId != installed.instanceId) 0L
+                    else remainingActiveMsLocked()
+                }
+                // A wall-clock timeout during a paused task never expires the dialog: pause time
+                // only extends the deadline. A request that never saw pause keep the original
+                // timeout semantics (including synthetic test clocks that stay frozen).
+                val neverPaused = pausedAfter == 0L
+                if (activeRemaining <= 0L || (neverPaused && pausedAfter <= pausedBefore && !gatePaused)) {
+                    choice = if (waiter.isCompleted) {
+                        waiter.await()
+                    } else if (timeoutInstance(installed.instanceId)) {
+                        ConfirmationChoice.TIMEOUT
+                    } else {
+                        waiter.await()
+                    }
+                } else if (gatePaused && activeRemaining > 0L) {
+                    // The active countdown is frozen while paused: park on the pause gate instead
+                    // of re-arming withTimeoutOrNull with the same tiny remainder in a tight loop.
+                    val pauseWait = gate?.pauseWaiter()
+                    if (pauseWait != null) {
+                        val resolved = select<ConfirmationChoice?> {
+                            waiter.onAwait { it }
+                            pauseWait.onAwait { null }
+                        }
+                        if (resolved != null) choice = resolved
+                    }
+                }
+            }
         } finally {
             synchronized(lock) {
                 if (deferred === waiter) {
@@ -225,6 +288,7 @@ class ConfirmationManager(
                 }
             }
         }
+        return choice
     }
 
     private fun timeoutInstance(instanceId: String): Boolean {
@@ -298,9 +362,10 @@ class ConfirmationManager(
         var expiredWaiter: CompletableDeferred<ConfirmationChoice>? = null
         synchronized(lock) {
             val request = activeRequest ?: return false
-            // M-01: approval entry checks the absolute deadline; an expired request is rejected
-            // and closed as TIMEOUT (task timeout handling), never returned as APPROVED.
-            if (activeDeadlineAt > 0L && clock() >= activeDeadlineAt) {
+            // M-01: approval entry checks the absolute deadline in the pause-excluded clock; an
+            // expired request is rejected and closed as TIMEOUT, never returned as APPROVED.
+            // While paused the active clock is frozen so a late click/voice approval still works.
+            if (activeDeadlineAt > 0L && (clock() - pausedTotalMs()) >= activeDeadlineAt) {
                 expiredWaiter = deferred
                 deferred = null
                 activeRequest = null
@@ -391,6 +456,6 @@ class ConfirmationManager(
         val request = synchronized(lock) { _pending.value } ?: return null
         val deadline = activeDeadlineAt
         if (deadline <= 0L) return request.timeoutMs
-        return (deadline - now).coerceIn(0L, request.timeoutMs)
+        return (deadline - (now - pausedTotalMs())).coerceIn(0L, request.timeoutMs)
     }
 }

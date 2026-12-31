@@ -28,8 +28,6 @@ import dev.droidcue.app.agent.AgentCallbacks
 import dev.droidcue.app.agent.AgentEngine
 import dev.droidcue.app.agent.AgentOutcome
 import dev.droidcue.app.agent.LaunchAppPolicy
-import dev.droidcue.app.agent.PlannedTargetResolver
-import dev.droidcue.app.agent.TextPlanner
 import dev.droidcue.app.agent.WorkflowAiRepairRunner
 import dev.droidcue.app.agent.WorkflowRepairCallbacks
 import dev.droidcue.app.agent.WorkflowRepairOutcome
@@ -1506,125 +1504,8 @@ class Round11ReviewFixTest {
     }
 
     // ------------------------------------------------------------------
-    // M5-06 / M7-08: TextPlanner launch fallback to toggle canonical summary/progress
+    // H7-04 / M7-09: quick command / single vision late acceptance
     // ------------------------------------------------------------------
-
-    @Test
-    fun m506TextPlannerLaunchToggleFallbackUsesResolvedControlSummaryAndSafeProgress() {
-        val wlan = ScreenElement(
-            1, "WLAN", "", "", "id/wlan", "android.widget.Switch",
-            Rect(0, 0, 100, 100),
-            clickable = true, longClickable = false, scrollable = false, editable = false,
-            checkable = true, checked = false, enabled = true, packageName = "com.android.settings",
-        )
-        val planJson = """{"needs_vision":false,"reason":"","steps":[{"action":"launch_app","app":"WLAN开关"}]}"""
-        val provider = ScriptedProvider(
-            script = listOf({ error("visual loop must not run") }),
-            completeScript = listOf({ planJson }),
-        )
-        val h = harness(provider)
-        h.settings.update {
-            it.copy(confirmChange = false, confirmSecurity = false, confirmSend = false, confirmDelete = false, confirmMoney = false)
-        }
-        h.service.current = defaultSnapshot(elements = listOf(wlan))
-        val submitted = h.taskEngine.submit("帮我设置WLAN开关", TaskSource.APP)
-        assertTrue("submitted=$submitted", submitted is SubmitResult.Started)
-        val id = (submitted as SubmitResult.Started).taskId
-        assertSuccessTerminal(awaitTaskTerminal(h, id))
-        assertTrue("text planner complete must run", provider.completeCalls.get() >= 1)
-        assertEquals("visual loop must not run", 0, provider.decideCalls.get())
-        val saved = h.db.getTask(id)!!
-        assertEquals(TaskStatus.SUCCEEDED, saved.status)
-        assertEquals("已打开「WLAN」", saved.resultSummary)
-        assertFalse("raw launch query must not leak: ${saved.resultSummary}", saved.resultSummary.orEmpty().contains("WLAN开关"))
-        assertTrue("toggle action must be recorded: ${saved.steps}", saved.steps.any { it.actionSummary.contains("WLAN") })
-        assertTrue("notification progress leaked raw query: ${h.service.notificationTextsAtCapture}",
-            h.service.notificationTextsAtCapture.filterNotNull().none { it.contains("WLAN开关") })
-        assertTrue("resolved toggle must be dispatched: ${h.service.actions}", h.service.actions.any { it.startsWith("toggle:WLAN:") })
-    }
-
-    @Test
-    fun textPlannerSearchStepsCompleteAsSucceededAfterReadback() {
-        val input = ScreenElement(
-            1, "", "", "搜索或输入网址", "id/url_bar", "android.widget.EditText",
-            Rect(10, 10, 700, 70),
-            clickable = true, longClickable = false, scrollable = false, editable = true,
-            checkable = false, checked = false, enabled = true, packageName = "com.huawei.browser",
-        )
-        val searchButton = ScreenElement(
-            2, "", "搜索", "", "", "android.widget.Button",
-            Rect(720, 10, 900, 70),
-            clickable = true, longClickable = false, scrollable = false, editable = false,
-            checkable = false, checked = false, enabled = true, packageName = "com.huawei.browser",
-        )
-        val planJson = """{"needs_vision":false,"reason":"","steps":[
-          {"action":"tap","target":"搜索","role":"input"},
-          {"action":"type","text":"示例游戏","target":"搜索","role":"input"},
-          {"action":"tap","target":"搜索","role":"button"}
-        ]}"""
-        val provider = ScriptedProvider(
-            script = listOf({ error("visual loop must not run") }),
-            completeScript = listOf({ planJson }),
-        )
-        val h = harness(provider)
-        h.settings.update {
-            it.copy(confirmChange = false, confirmSecurity = false, confirmSend = false, confirmDelete = false, confirmMoney = false)
-        }
-        h.service.current = defaultSnapshot(
-            elements = listOf(input, searchButton),
-            packageName = "com.huawei.browser",
-            pageText = "搜索 示例游戏",
-        )
-        val submitted = h.taskEngine.submit("搜索示例游戏", TaskSource.APP)
-        assertTrue("submitted=$submitted", submitted is SubmitResult.Started)
-        val id = (submitted as SubmitResult.Started).taskId
-        assertSuccessTerminal(awaitTaskTerminal(h, id))
-        val saved = h.db.getTask(id)!!
-        assertEquals(TaskStatus.SUCCEEDED, saved.status)
-        assertEquals("visual loop must not run", 0, provider.decideCalls.get())
-        assertTrue("input must be typed: ${h.service.typeCalls}", h.service.typeCalls.any { it.contains("示例游戏") })
-        assertEquals("no extra verification tap", 3, h.service.actions.count { it.startsWith("tapElement:") || it.startsWith("type:") })
-    }
-
-    // ------------------------------------------------------------------
-    // H7-04 / M7-09: text plan / quick command / single vision late acceptance
-    // ------------------------------------------------------------------
-
-    @Test
-    fun h704TextPlanStepCrossingDeadlineAfterDispatchFailsWithStepAndHint() {
-        val clock = AtomicLong(1_000_000L)
-        val planJson = """{"needs_vision":false,"reason":"","steps":[{"action":"press_key","key":"back"}]}"""
-        val provider = ScriptedProvider(
-            script = listOf({ error("visual loop must not run") }),
-            completeScript = listOf({ planJson }),
-        )
-        val h = harness(
-            provider,
-            elapsedClock = { clock.get() },
-            pause = { ms -> clock.addAndGet(ms.coerceAtLeast(0L)) },
-        )
-        // Initial stable snapshot is normal; the post-action readback crosses the absolute deadline.
-        h.service.captureOverride = {
-            if (h.service.captureCount.get() >= 2) clock.addAndGet(700_000L)
-            CaptureResult.Ok(h.service.current)
-        }
-        val submitted = h.taskEngine.submit("操作返回键", TaskSource.APP)
-        assertTrue(submitted is SubmitResult.Started)
-        val id = (submitted as SubmitResult.Started).taskId
-        waitUntil(8_000L) { h.db.getTask(id)?.status?.isTerminal == true }
-        val saved = h.db.getTask(id)!!
-        assertEquals(TaskStatus.FAILED, saved.status)
-        assertEquals("timeout", saved.errorCode)
-        assertTrue("summary must preserve human-verify hint: ${saved.resultSummary}",
-            saved.resultSummary.orEmpty().contains("人工核实") || saved.resultSummary.orEmpty().contains("未核实"))
-        assertEquals("dispatched step must be recorded", 1, saved.steps.size)
-        val step = saved.steps.single()
-        assertEquals("failed", step.result)
-        assertTrue("step must keep dispatch fact: ${step.postcheck}", step.postcheck.contains("已派发"))
-        assertTrue("step must keep human hint: ${step.error}", step.error.orEmpty().contains("人工核实") || step.error.orEmpty().contains("未核实"))
-        assertEquals(listOf("key:back"), h.service.actions)
-        assertEquals("text plan must not fall back to visual model", 0, provider.decideCalls.get())
-    }
 
     @Test
     fun m709QuickCommandDispatchedTimeoutRecordsStepAndHint() {
@@ -1694,60 +1575,6 @@ class Round11ReviewFixTest {
         assertEquals("failed", step.result)
         assertTrue("step dispatch fact missing: $step", step.postcheck.contains("已派发") || step.error.orEmpty().contains("已派发"))
         assertTrue("step hint missing: $step", (step.error.orEmpty() + saved.resultSummary.orEmpty()).contains("人工核实"))
-    }
-
-    // ------------------------------------------------------------------
-    // H7-05: explicit text target cannot bind wrong control
-    // ------------------------------------------------------------------
-
-    @Test
-    fun h705TextPlannerRejectsLooseTargetSubstrings() {
-        val instruction = "标题输入‘甲’，正文输入‘乙’"
-        val subtitle = """{"steps":[{"action":"type","text":"甲","target":"副标题"},{"action":"type","text":"乙","target":"正文"}]}"""
-        val subtitlePlan = TextPlanner.parse(subtitle, instruction = instruction)
-        assertNotNull(subtitlePlan)
-        assertTrue("副标题 must not loosely match 标题", subtitlePlan!!.needsVision)
-        assertTrue(subtitlePlan.steps.isEmpty())
-
-        val singleInstruction = "标题输入‘甲’"
-        val wrongTarget = """{"steps":[{"action":"type","text":"甲","target":"正文"}]}"""
-        val wrongPlan = TextPlanner.parse(wrongTarget, instruction = singleInstruction)
-        assertNotNull(wrongPlan)
-        assertTrue("unique literal must still validate explicit target", wrongPlan!!.needsVision)
-    }
-
-    @Test
-    fun h705ExplicitTargetMismatchDoesNotBindWrongUniqueEditable() {
-        val body = ScreenElement(
-            1, "正文", "", "", "id/body", "android.widget.EditText",
-            Rect(0, 0, 1000, 100),
-            clickable = false, longClickable = false, scrollable = false, editable = true,
-            checkable = false, checked = false, enabled = true, packageName = "com.android.settings",
-        )
-        // Pure resolver behavior: explicit 标题 must not resolve 唯一 正文; generic input may.
-        assertNull(PlannedTargetResolver.resolveEditable(listOf(body), "标题", "input"))
-        assertEquals(1, PlannedTargetResolver.resolveEditable(listOf(body), "输入框", "input")?.id)
-        val subtitle = body.copy(id = 2, text = "副标题")
-        assertNull(PlannedTargetResolver.resolveEditable(listOf(subtitle), "标题", "input"))
-
-        val planJson = """{"steps":[{"action":"type","target":"标题","role":"input","text":"甲"}]}"""
-        val provider = ScriptedProvider(
-            script = listOf({ error("visual loop must not run") }),
-            completeScript = listOf({ planJson }),
-        )
-        val h = harness(provider)
-        h.service.current = defaultSnapshot(elements = listOf(body))
-        val submitted = h.taskEngine.submit("在标题里输入甲", TaskSource.APP)
-        assertTrue(submitted is SubmitResult.Started)
-        val id = (submitted as SubmitResult.Started).taskId
-        waitUntil(8_000L) { h.db.getTask(id)?.status?.isTerminal == true }
-        val saved = h.db.getTask(id)!!
-        assertEquals(TaskStatus.FAILED, saved.status)
-        assertEquals("input_target_mismatch", saved.errorCode)
-        assertTrue("no type dispatch may happen: ${h.service.typeCalls}", h.service.typeCalls.isEmpty())
-        assertTrue(h.service.actions.isEmpty())
-        assertTrue("no step should be recorded", saved.steps.isEmpty())
-        assertEquals(0, provider.decideCalls.get())
     }
 
     // ------------------------------------------------------------------
@@ -3219,9 +3046,10 @@ class Round11ReviewFixTest {
                 )
             )
         )
-        // Captures: #1 loop base, #2 repeat fresh base, #3 pre-dispatch verify, #4 post-action readback.
+        // Captures: #1 loop base, #2 repeat fresh base, #3 post-action readback (ordinary element
+        // taps fast-dispatch without a pre-dispatch re-capture).
         h.service.captureOverride = {
-            if (h.service.captureCount.get() == 4) CaptureResult.Error("readback failed")
+            if (h.service.captureCount.get() == 3) CaptureResult.Error("readback failed")
             else CaptureResult.Ok(h.service.current)
         }
         val submitted = h.taskEngine.submit("帮我处理列表", TaskSource.APP)
@@ -3243,82 +3071,6 @@ class Round11ReviewFixTest {
             it.result == "failed" && it.error.orEmpty().contains("无法回读")
         })
         assertTrue("finish was requested after the failure", provider.decideCalls.get() >= 3)
-    }
-
-    // ------------------------------------------------------------------
-    // H8-05: authorized input target binding + strict final control resolution
-    // ------------------------------------------------------------------
-
-    @Test
-    fun h805AuthorizedInputTargetsFailClosedWithoutDispatchingWrongControl() {
-        fun editable(
-            id: Int,
-            text: String = "",
-            hint: String = "",
-            labelHint: String = "",
-            bounds: Rect = Rect(0, 0, 500, 100),
-            clickable: Boolean = false,
-        ) = ScreenElement(
-            id, text, "", hint, "id/edit_$id", "android.widget.EditText", bounds,
-            clickable = clickable, longClickable = false, scrollable = false, editable = true,
-            checkable = false, checked = false, enabled = true, packageName = "com.android.settings",
-            labelHint = labelHint,
-        )
-
-        val cases = listOf(
-            Triple(
-                "标题输入‘甲’",
-                """{"steps":[{"action":"type","text":"甲"}]}""",
-                listOf(editable(1, text = "正文")),
-            ),
-            Triple(
-                "搜索框输入‘甲’",
-                """{"steps":[{"action":"type","text":"甲","target":"搜索框"}]}""",
-                listOf(editable(1, text = "正文", hint = "正文")),
-            ),
-            Triple(
-                "标题输入‘甲’",
-                """{"steps":[{"action":"type","text":"甲","target":"标题"}]}""",
-                listOf(
-                    editable(1, labelHint = "标题", bounds = Rect(0, 0, 500, 100), clickable = true),
-                    editable(2, labelHint = "标题", bounds = Rect(0, 200, 500, 300), clickable = false),
-                ),
-            ),
-            Triple(
-                "标题输入‘甲’",
-                """{"steps":[{"action":"type","text":"甲","target":"标题"}]}""",
-                listOf(editable(1, text = "标题", hint = "正文")),
-            ),
-        )
-        val provider = ScriptedProvider(
-            script = listOf({ error("visual loop must not run") }),
-            completeScript = cases.map { (_, planJson, _) -> { planJson } },
-        )
-        val h = harness(provider)
-        h.settings.update {
-            it.copy(confirmChange = false, confirmSecurity = false, confirmSend = false, confirmDelete = false, confirmMoney = false)
-        }
-        for ((instruction, planJson, elements) in cases) {
-            val parsed = TextPlanner.parse(planJson, instruction)
-            assertNotNull(parsed)
-            assertFalse("plan must not be rejected by planner for $instruction", parsed!!.needsVision)
-            if (instruction == "标题输入‘甲’" && planJson.contains("\"text\":\"甲\"}]")) {
-                assertEquals("omitted target must inherit authorized target", "标题", parsed.steps.single().target)
-            }
-            h.service.current = defaultSnapshot(elements = elements)
-            h.service.typeCalls.clear()
-            h.service.actions.clear()
-            val submitted = h.taskEngine.submit(instruction, TaskSource.APP)
-            assertTrue("submitted=$submitted", submitted is SubmitResult.Started)
-            val id = (submitted as SubmitResult.Started).taskId
-            waitUntil(8_000L) { h.db.getTask(id)?.status?.isTerminal == true }
-            val saved = h.db.getTask(id)!!
-            assertEquals("case=$instruction plan=$planJson", TaskStatus.FAILED, saved.status)
-            assertEquals("case=$instruction", "input_target_mismatch", saved.errorCode)
-            assertTrue("no type dispatch allowed: ${h.service.typeCalls}", h.service.typeCalls.isEmpty())
-            assertTrue("no actions allowed: ${h.service.actions}", h.service.actions.isEmpty())
-        }
-        assertEquals("visual loop must not run", 0, provider.decideCalls.get())
     }
 
     // ------------------------------------------------------------------
@@ -5229,45 +4981,6 @@ class Round11ReviewFixTest {
 
     @Test
     fun m807ReadOnlyWaitForReadbackFailureNeverClaimsDispatch() {
-        // Text plan wait_for: readback failure must stay read-only perception failure.
-        val h = harness(
-            ScriptedProvider(
-                script = listOf({ error("visual loop must not run") }),
-                completeScript = listOf({
-                    """{"needs_vision":false,"reason":"","steps":[{"action":"wait_for","target":"设置","timeoutMs":500}]}"""
-                }),
-            ),
-            pause = {},
-        )
-        h.service.current = defaultSnapshot(
-            elements = listOf(
-                ScreenElement(
-                    1, "设置", "", "", "id/settings", "android.widget.TextView", Rect(0, 0, 300, 100),
-                    clickable = false, longClickable = false, scrollable = false, editable = false,
-                    checkable = false, checked = false, enabled = true, packageName = "com.android.settings",
-                )
-            ),
-            pageText = "设置",
-        )
-        h.service.captureOverride = {
-            if (h.service.captureCount.get() == 3) CaptureResult.Error("readback failed")
-            else CaptureResult.Ok(h.service.current)
-        }
-        val submit = h.taskEngine.submit("设置里等待目标出现", TaskSource.APP)
-        assertTrue("submit=$submit", submit is SubmitResult.Started)
-        val id = (submit as SubmitResult.Started).taskId
-        waitUntil(8_000L) { h.db.getTask(id)?.status?.isTerminal == true }
-        val saved = h.db.getTask(id)!!
-        assertEquals(TaskStatus.FAILED, saved.status)
-        assertEquals("perception_error", saved.errorCode)
-        assertFalse("must not claim dispatched: ${saved.resultSummary}",
-            saved.resultSummary.orEmpty().contains("已派发"))
-        assertTrue("must report readback failure: ${saved.resultSummary}",
-            saved.resultSummary.orEmpty().contains("回读") || saved.resultSummary.orEmpty().contains("观察"))
-        assertTrue("wait_for is read-only: ${h.service.actions}", h.service.actions.isEmpty())
-        assertTrue("no failed step may claim action dispatched",
-            saved.steps.none { it.error.orEmpty().contains("动作已派发") })
-
         // External read-only wait_for: readback failure must not set uncertain-dispatched flags.
         val hExt = harness(
             ScriptedProvider(listOf({ finishDecision("不应执行") })),

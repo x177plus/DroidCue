@@ -112,6 +112,7 @@ class RealtimeSessionManager(
     private var machine: RealtimeSessionStateMachine? = null
     private var currentConfig: RealtimeSessionConfig? = null
     private var currentSession: RealtimeSession? = null
+    @Volatile private var inputPausedForTyping = false
     private var currentSessionId: String = ""
     private var activeSlot: SessionSlot? = null
     private var audioCapture: RealtimeAudioCapture? = null
@@ -350,6 +351,50 @@ class RealtimeSessionManager(
     }
 
     fun isActive(): Boolean = state.value.isActive || gateOwnerId != null
+
+    /** Stops microphone capture while the user types in the floating bar. */
+    fun pauseInputForTyping(): Boolean {
+        val capture = synchronized(lock) {
+            if (!_state.value.isActive || currentSession == null) return false
+            if (inputPausedForTyping) return true
+            inputPausedForTyping = true
+            audioCapture.also { audioCapture = null }
+        }
+        runCatching { capture?.stop() }
+        _state.update { st -> if (st.isActive) st.copy(inputPaused = true) else st }
+        return true
+    }
+
+    fun resumeInputForTyping() {
+        val active = synchronized(lock) {
+            if (!inputPausedForTyping) return
+            inputPausedForTyping = false
+            val m = machine ?: return
+            val slot = activeSlot ?: return
+            if (!m.isActive || !_state.value.isActive) return
+            m to slot
+        }
+        _state.update { st -> if (st.inputPaused) st.copy(inputPaused = false) else st }
+        scope.launch { maybeStartCapture(active.first, active.second) }
+    }
+
+    /** Sends a typed command from the floating overlay into the active Gemini Live session. */
+    fun sendTypedUserText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val session = synchronized(lock) {
+            if (!_state.value.isActive || currentSession == null) return false
+            currentSession
+        } ?: return false
+        if (!session.sendText(trimmed)) return false
+        _state.update { st ->
+            if (!st.isActive) st else st.copy(
+                partialUser = "",
+                lines = appendLineTo(st.lines, RealtimeLineRole.USER, trimmed),
+            )
+        }
+        return true
+    }
 
     fun start(): Boolean {
         synchronized(lock) {
@@ -889,13 +934,14 @@ class RealtimeSessionManager(
             if (machine !== m || m.state.value.status != LiveSessionStatus.ACTIVE || sessionCleaned) return
             if (!coordinator.isCurrent(slot.sessionGeneration, slot.connectionGeneration)) return
             if (!foregroundReady) return
+            if (inputPausedForTyping) return
             if (audioCapture?.isRunning == true) return
             val capture = RealtimeAudioCapture(
                 onAudio = { bytes ->
                     val active = synchronized(lock) {
                         if (machine === m && m.state.value.status == LiveSessionStatus.ACTIVE &&
                             coordinator.isCurrent(slot.sessionGeneration, slot.connectionGeneration) &&
-                            foregroundReady && currentSession === slot.session
+                            foregroundReady && currentSession === slot.session && !inputPausedForTyping
                         ) {
                             currentSession
                         } else {
@@ -1868,6 +1914,7 @@ class RealtimeSessionManager(
             if (sessionCleaned) return
             if (m != null && machine != null && machine !== m) return
             sessionCleaned = true
+            inputPausedForTyping = false
             generation.incrementAndGet()
             val endedSessionId = coordinator.currentSessionId().ifBlank { currentSessionId }
             sessionId = endedSessionId
@@ -1946,6 +1993,7 @@ class RealtimeSessionManager(
                 endReason = finalReason,
                 error = if (finalStatus == LiveSessionStatus.FAILED) finalError else null,
                 elapsedMs = elapsed,
+                inputPaused = false,
                 partialUser = "",
                 partialModel = "",
                 toolStatus = null,

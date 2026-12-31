@@ -81,28 +81,36 @@ class OverlayBarPlannerTest {
     }
 
     @Test
-    fun liveTaskShowsIndeterminateWhenPlanningOrVisual() {
-        val planning = ActiveTaskState(
-            id = "t2",
-            instruction = "把亮度调高",
-            source = TaskSource.VOICE,
-            progress = "正在理解指令并生成文字计划",
-        )
-        val planningSpec = OverlayBarPlanner.spec(liveActive = true, activeTask = true, activeRun = false, task = planning)
-        assertEquals("理解", planningSpec?.label)
-        assertEquals(OverlayProgress.Indeterminate, planningSpec?.progress)
-        assertEquals(OverlayTone.Thinking, planningSpec?.tone)
+    fun liveTaskShowsIndeterminateAndThinkingToneForVisualFirstProgress() {
+        listOf(
+            "读取当前屏幕",
+            "模型思考中 · 步骤 1/30",
+            "模型思考中 · 步骤 2/30",
+            "视觉定位：关闭",
+            "视觉定位：右上角的叉",
+        ).forEachIndexed { index, progress ->
+            val task = ActiveTaskState(
+                id = "t_think_$index",
+                instruction = "把亮度调高",
+                source = TaskSource.VOICE,
+                progress = progress,
+            )
+            val spec = OverlayBarPlanner.spec(liveActive = true, activeTask = true, activeRun = false, task = task)
+            assertEquals("progress=$progress label", "执行", spec?.label)
+            assertEquals("progress=$progress progress", OverlayProgress.Indeterminate, spec?.progress)
+            assertEquals("progress=$progress tone", OverlayTone.Thinking, spec?.tone)
+        }
 
-        val visual = ActiveTaskState(
-            id = "t3",
+        val executing = ActiveTaskState(
+            id = "t_exec",
             instruction = "把亮度调高",
             source = TaskSource.VOICE,
-            progress = "模型思考中 · 步骤 2/30",
+            progress = "已执行：点击「确定」",
         )
-        val visualSpec = OverlayBarPlanner.spec(liveActive = true, activeTask = true, activeRun = false, task = visual)
-        assertEquals("执行", visualSpec?.label)
-        assertEquals(OverlayProgress.Indeterminate, visualSpec?.progress)
-        assertEquals(OverlayTone.Executing, visualSpec?.tone)
+        val executingSpec = OverlayBarPlanner.spec(liveActive = true, activeTask = true, activeRun = false, task = executing)
+        assertEquals("执行", executingSpec?.label)
+        assertEquals(OverlayProgress.Indeterminate, executingSpec?.progress)
+        assertEquals(OverlayTone.Executing, executingSpec?.tone)
     }
 
     @Test
@@ -119,6 +127,26 @@ class OverlayBarPlannerTest {
         assertEquals("终止", spec?.actionLabel)
         assertEquals(OverlayProgress.Determinate(1, 3), spec?.progress)
         assertEquals(OverlayTone.Executing, spec?.tone)
+    }
+
+    @Test
+    fun pausedTaskShowsPausedLabelAndToneInLiveAndPlainBars() {
+        val task = ActiveTaskState(
+            id = "t_paused",
+            instruction = "打开设置",
+            source = TaskSource.VOICE,
+            paused = true,
+            progress = dev.droidcue.app.task.TaskEngine.PAUSED_PROGRESS,
+        )
+        val liveSpec = OverlayBarPlanner.spec(liveActive = true, activeTask = true, activeRun = false, task = task)
+        assertEquals("已暂停", liveSpec?.label)
+        assertEquals(OverlayTone.Paused, liveSpec?.tone)
+        assertEquals("结束", liveSpec?.actionLabel)
+
+        val plainSpec = OverlayBarPlanner.spec(liveActive = false, activeTask = true, activeRun = false, task = task)
+        assertEquals("已暂停", plainSpec?.label)
+        assertEquals(OverlayTone.Paused, plainSpec?.tone)
+        assertEquals("终止", plainSpec?.actionLabel)
     }
 
     private fun runState(triggerType: String, name: String = "每日签到") = ActiveRunState(

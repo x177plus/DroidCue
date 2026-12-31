@@ -56,13 +56,16 @@ fun RealtimeLiveScreen(
     }
     BackHandler { stopAndExit() }
 
-    val statusPill: Pair<String, PillTone> = when (state.status) {
-        LiveSessionStatus.CONNECTING -> "连接中" to PillTone.CUE
-        LiveSessionStatus.ACTIVE -> "进行中" to PillTone.SUCCESS
-        LiveSessionStatus.RECONNECTING -> "重连中" to PillTone.WARN
-        LiveSessionStatus.ENDED -> "已结束" to PillTone.NEUTRAL
-        LiveSessionStatus.FAILED -> "连接失败" to PillTone.DANGER
-        LiveSessionStatus.IDLE -> "未开始" to PillTone.NEUTRAL
+    val statusPill: Pair<String, PillTone> = when {
+        state.inputPaused && state.status.isActive -> "输入中" to PillTone.INK
+        else -> when (state.status) {
+            LiveSessionStatus.CONNECTING -> "连接中" to PillTone.CUE
+            LiveSessionStatus.ACTIVE -> "进行中" to PillTone.SUCCESS
+            LiveSessionStatus.RECONNECTING -> "重连中" to PillTone.WARN
+            LiveSessionStatus.ENDED -> "已结束" to PillTone.NEUTRAL
+            LiveSessionStatus.FAILED -> "连接失败" to PillTone.DANGER
+            LiveSessionStatus.IDLE -> "未开始" to PillTone.NEUTRAL
+        }
     }
 
     Column(
@@ -100,9 +103,17 @@ fun RealtimeLiveScreen(
         ) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallDot(if (state.isActive) DroidCueColors.cue else DroidCueColors.muted, size = 8.dp)
+                SmallDot(
+                    when {
+                        state.inputPaused -> DroidCueColors.muted
+                        state.isActive -> DroidCueColors.cue
+                        else -> DroidCueColors.muted
+                    },
+                    size = 8.dp,
+                )
                 Text(
                     when {
+                        state.inputPaused -> "麦克风已暂停 · 正在手动输入指令"
                         state.isActive -> "麦克风使用中 · 音频不保存 · 画面仅内存上送"
                         state.status == LiveSessionStatus.IDLE -> "未开启"
                         else -> "麦克风已释放 · 会话已断开"

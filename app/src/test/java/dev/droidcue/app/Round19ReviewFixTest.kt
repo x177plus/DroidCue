@@ -1202,9 +1202,9 @@ class Round19ReviewFixTest {
         }
     }
 
-    // M19-08/M19-09/M19-10: core scenario routing, quote-aware split, authorized literal binding.
+    // M19-08/M19-09: core scenario routing and quote-aware split.
     @Test
-    fun m1908CoreScenarioRoutingQuotesAndAuthorizedLiteralValidation() {
+    fun m1908CoreScenarioRoutingAndQuoteAwareSplit() {
         assertNull("按屏幕的说明操作 must not be a literal tap",
             FastCommands.matchPlan("按屏幕的说明操作"))
         assertTrue("按屏幕的说明操作 must use full visual/screen path",
@@ -1236,28 +1236,6 @@ class Round19ReviewFixTest {
         assertEquals("通知栏，然后返回桌面", quotedTap.single().targetText)
         assertNull("unbalanced quote must exit local split matching",
             FastCommands.matchPlan("打开“通知栏，然后返回桌面"))
-
-        val mismatch = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"乙","target":"标题"}]}""",
-            instruction = "标题输入‘甲’",
-        )
-        assertNotNull(mismatch)
-        assertTrue("model must not replace authorized literal content", mismatch!!.needsVision)
-        assertTrue(mismatch.steps.isEmpty())
-        val match = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"甲","target":"标题"}]}""",
-            instruction = "标题输入‘甲’",
-        )
-        assertNotNull(match)
-        assertFalse(match!!.needsVision)
-        assertEquals("甲", match.steps.single().text)
-        assertEquals("标题", match.steps.single().target)
-        val countMismatch = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"甲","target":"标题"},{"action":"type","text":"乙","target":"标题"}]}""",
-            instruction = "标题输入‘甲’",
-        )
-        assertNotNull(countMismatch)
-        assertTrue("occurrence count must match authorized literal count", countMismatch!!.needsVision)
     }
 
     // M19-11: credential clear is isolated from full data clear and checks busy/verification state.

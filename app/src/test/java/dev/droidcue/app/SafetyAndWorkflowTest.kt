@@ -199,21 +199,51 @@ class SafetyAndWorkflowTest {
     }
 
     @Test
-    fun voiceStopCommandsRespectPartialAndFinalRules() {
-        assertTrue(VoiceCommandRouter.matchStop("请帮我终止操作", isFinal = false))
-        assertTrue(VoiceCommandRouter.matchStop("不要做了", isFinal = false))
-        assertFalse(VoiceCommandRouter.matchStop("停下", isFinal = false))
-        assertFalse(VoiceCommandRouter.matchStop("停", isFinal = false))
-        assertTrue(VoiceCommandRouter.matchStop("停下", isFinal = true))
-        assertTrue(VoiceCommandRouter.matchStop("停下吧", isFinal = true))
+    fun voiceControlCommandsSeparateCancelPauseAndResume() {
+        // Long explicit cancel phrases still fire on partial results.
+        assertTrue(VoiceCommandRouter.matchCancel("请帮我终止操作", isFinal = false))
+        assertTrue(VoiceCommandRouter.matchCancel("不要做了", isFinal = false))
+        assertTrue(VoiceCommandRouter.matchCancel("取消任务", isFinal = true))
+        assertTrue(VoiceCommandRouter.matchCancel("取消当前任务", isFinal = true))
+        assertTrue(VoiceCommandRouter.matchCancel("停止任务", isFinal = true))
+        assertTrue(VoiceCommandRouter.matchCancel("结束任务", isFinal = true))
         // "取消" alone is an on-screen Cancel button click, not a stop command.
-        assertFalse(VoiceCommandRouter.matchStop("取消", isFinal = true))
-        assertFalse(VoiceCommandRouter.matchStop("取消一下", isFinal = true))
-        assertTrue(VoiceCommandRouter.matchStop("取消任务", isFinal = true))
-        assertTrue(VoiceCommandRouter.matchStop("取消当前任务", isFinal = true))
-        assertFalse(VoiceCommandRouter.matchStop("点击取消", isFinal = true))
-        assertFalse(VoiceCommandRouter.matchStop("停车场", isFinal = true))
-        assertFalse(VoiceCommandRouter.matchStop("帮我打开设置", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchCancel("取消", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchCancel("取消一下", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchCancel("点击取消", isFinal = true))
+        // Short pause words are final-only and no longer cancel.
+        assertFalse(VoiceCommandRouter.matchPause("停下", isFinal = false))
+        assertFalse(VoiceCommandRouter.matchPause("停", isFinal = false))
+        for (pause in listOf("停下", "停下吧", "停", "停止", "停一下", "暂停", "等一下", "等下", "先别动", "慢着")) {
+            assertFalse("pause word must not cancel: $pause", VoiceCommandRouter.matchCancel(pause, isFinal = true))
+            assertTrue("expected pause: $pause", VoiceCommandRouter.matchPause(pause, isFinal = true))
+            assertEquals(
+                "expected PAUSE classification for $pause",
+                VoiceCommandRouter.ControlCommand.PAUSE,
+                VoiceCommandRouter.classify(pause, isFinal = true),
+            )
+        }
+        assertFalse(VoiceCommandRouter.matchPause("停车场", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchPause("停止录屏", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchPause("帮我打开设置", isFinal = true))
+        // Pure resume words (caller decides RESUME vs CONTEXT CONTINUE from paused state).
+        for (resume in listOf("继续", "继续吧", "接着来", "好了", "恢复")) {
+            assertTrue("expected resume: $resume", VoiceCommandRouter.matchResume(resume, isFinal = true))
+            assertFalse(VoiceCommandRouter.matchCancel(resume, isFinal = true))
+            assertFalse(VoiceCommandRouter.matchPause(resume, isFinal = true))
+            assertEquals(
+                "expected RESUME classification for $resume",
+                VoiceCommandRouter.ControlCommand.RESUME,
+                VoiceCommandRouter.classify(resume, isFinal = true),
+            )
+        }
+        // Instructions carrying new content are not pure resume words.
+        assertFalse(VoiceCommandRouter.matchResume("继续往下滑", isFinal = true))
+        assertFalse(VoiceCommandRouter.matchResume("继续", isFinal = false))
+        assertEquals(
+            VoiceCommandRouter.ControlCommand.NONE,
+            VoiceCommandRouter.classify("继续往下滑", isFinal = true),
+        )
     }
 
     @Test

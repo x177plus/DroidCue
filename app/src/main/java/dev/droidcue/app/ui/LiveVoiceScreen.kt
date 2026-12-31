@@ -89,6 +89,8 @@ fun LiveVoiceScreen(
         voice.mode != VoiceMode.LIVE && !voice.ended -> "已结束" to PillTone.NEUTRAL
         voice.error != null -> "已暂停" to PillTone.WARN
         voice.ended -> "已终止" to PillTone.NEUTRAL
+        voice.typingPaused -> "输入中" to PillTone.INK
+        activeTask?.paused == true -> "已暂停" to PillTone.WARN
         activeTask != null -> "正在执行" to PillTone.INK
         voice.listening -> "正在聆听" to PillTone.CUE
         else -> "正在聆听" to PillTone.CUE
@@ -136,14 +138,25 @@ fun LiveVoiceScreen(
         ) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val typingPaused = voice.typingPaused
                 Box(
                     Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (voice.error != null) DroidCueColors.amber else DroidCueColors.cue)
+                        .background(
+                            when {
+                                voice.error != null -> DroidCueColors.amber
+                                typingPaused -> DroidCueColors.muted
+                                else -> DroidCueColors.cue
+                            }
+                        )
                 )
                 Text(
-                    if (voice.error != null) "麦克风已释放 · ${voice.error}" else "麦克风使用中 · 音频不保存 · 设备端识别优先",
+                    when {
+                        voice.error != null -> "麦克风已释放 · ${voice.error}"
+                        typingPaused -> "语音输入已暂停 · 正在手动输入指令"
+                        else -> "麦克风使用中 · 音频不保存 · 设备端识别优先"
+                    },
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = if (voice.error != null) DroidCueColors.amber else DroidCueColors.muted,
@@ -394,6 +407,8 @@ private fun VoiceLineRow(line: VoiceLine) {
     val (label, tone) = when (line.kind) {
         "stop" -> "终止指令" to PillTone.DANGER
         "append" -> "追加指令" to PillTone.INK
+        "pause" -> "暂停指令" to PillTone.WARN
+        "resume" -> "继续指令" to PillTone.CUE
         "confirm" -> "确认回答" to PillTone.CUE
         else -> "指令" to PillTone.NEUTRAL
     }

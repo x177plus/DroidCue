@@ -10,12 +10,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import java.net.URI
 
-/** GitHub release endpoint and download limits for DroidCue's in-app updater. */
+/** Release endpoints (GitHub API direct or via gh-proxy) and download limits for DroidCue's in-app updater. */
 object UpdateConfig {
     const val REPO_OWNER = "x177plus"
     const val REPO_NAME = "DroidCue"
     const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+    const val GH_PROXY_PREFIX = "https://gh-proxy.com/"
+    const val GH_PROXY_LATEST_RELEASE_API = GH_PROXY_PREFIX + LATEST_RELEASE_API
     const val WEBSITE_URL = "https://app.177.plus/DroidCue/"
     const val ANDROID_DOWNLOAD_URL = "https://app.177.plus/DroidCue/?platform=android#download"
     const val USER_AGENT = "DroidCue"
@@ -25,11 +27,22 @@ object UpdateConfig {
     const val UPDATE_FILE = "droidcue-update.apk"
 }
 
+/** Release API origin: GitHub direct or the gh-proxy mirror that fronts the same GitHub API. */
+enum class ReleaseSource(val label: String) {
+    GITHUB("GitHub"),
+    GH_PROXY("gh-proxy"),
+}
+
 data class UpdateAsset(
     val name: String,
     val downloadUrl: String,
     val sizeBytes: Long?,
-)
+    val mirrorUrls: List<String> = emptyList(),
+) {
+    /** Primary download URL followed by mirror fallbacks, de-duplicated in order. */
+    val allDownloadUrls: List<String>
+        get() = (listOf(downloadUrl) + mirrorUrls).distinct()
+}
 
 data class ReleaseInfo(
     val tagName: String,
@@ -75,17 +88,25 @@ object UpdateReleasePolicy {
         val assets = root.arrayOrEmpty("assets").mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val name = obj.stringOrNull("name")?.trim().orEmpty()
-            val url = obj.stringOrNull("browser_download_url")?.trim().orEmpty()
-            if (name.isBlank() || !isHttpsUrl(url)) return@mapNotNull null
+            val directUrl = stripGhProxyPrefix(
+                obj.stringOrNull("browser_download_url")?.trim().orEmpty()
+            )
+            if (name.isBlank() || !isHttpsUrl(directUrl)) return@mapNotNull null
             val size = (obj["size"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }
-            UpdateAsset(name = name, downloadUrl = url, sizeBytes = size)
+            UpdateAsset(name = name, downloadUrl = directUrl, sizeBytes = size)
         }
-        val asset = chooseApkAsset(assets)
+        val parsedAsset = chooseApkAsset(assets)
             ?: return LatestReleaseCheck.Failure("该 Release 没有可下载的 APK 安装包")
+        val mirrorUrl = ghProxyUrl(parsedAsset.downloadUrl)
+        val asset = if (mirrorUrl != parsedAsset.downloadUrl) {
+            parsedAsset.copy(mirrorUrls = (parsedAsset.mirrorUrls + mirrorUrl).distinct())
+        } else {
+            parsedAsset
+        }
         val title = root.stringOrNull("name")?.trim().orEmpty().ifBlank { tagName }
         val notes = root.stringOrNull("body")?.replace("\r\n", "\n")?.trim().orEmpty()
-        val htmlUrl = root.stringOrNull("html_url")?.trim()
-            ?.takeIf { isHttpsUrl(it) }
+        val htmlUrl = stripGhProxyPrefix(root.stringOrNull("html_url")?.trim().orEmpty())
+            .takeIf { isHttpsUrl(it) }
             ?: UpdateConfig.RELEASES_PAGE
         return LatestReleaseCheck.UpdateAvailable(
             ReleaseInfo(
@@ -164,6 +185,21 @@ object UpdateReleasePolicy {
         if (a.length != b.length) return a.length.compareTo(b.length)
         return a.compareTo(b)
     }
+
+    /** Recovers the GitHub URL when an API payload (for example via gh-proxy) echoes a proxied link. */
+    private fun stripGhProxyPrefix(url: String): String =
+        if (url.startsWith(UpdateConfig.GH_PROXY_PREFIX, ignoreCase = true)) {
+            url.substring(UpdateConfig.GH_PROXY_PREFIX.length)
+        } else {
+            url
+        }
+
+    private fun ghProxyUrl(githubUrl: String): String =
+        if (githubUrl.startsWith(UpdateConfig.GH_PROXY_PREFIX, ignoreCase = true)) {
+            githubUrl
+        } else {
+            UpdateConfig.GH_PROXY_PREFIX + githubUrl
+        }
 
     private fun isHttpsUrl(url: String): Boolean =
         url.startsWith("https://", ignoreCase = true) &&

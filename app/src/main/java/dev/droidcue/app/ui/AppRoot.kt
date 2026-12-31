@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -13,18 +14,26 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -470,67 +479,141 @@ fun AppRoot(vm: AppViewModel) {
                 }
             }
         }
-    }
 
-    // First-run explanation (FR-A5 / FR-S10)
-    DcBottomSheet(
-        visible = showOnboarding,
-        onDismiss = {
-            showOnboarding = false
-            container.settingsStore.update { it.copy(onboardingSeen = true) }
-        },
-        kicker = "使用前先了解",
-        title = "DroidCue 怎么工作",
-        showClose = false,
-        footer = {
-            SheetButtonsRow(
-                left = { mod ->
-                    SecondaryButton(
-                        "先看自检",
-                        onClick = {
-                            showOnboarding = false
-                            container.settingsStore.update { it.copy(onboardingSeen = true) }
-                            tab = "settings"
-                        },
-                        modifier = mod,
-                    )
+        // First-run explanation (FR-A5 / FR-S10). Rendered as an in-window overlay instead of a
+        // separate Dialog window so system bars, cutouts, and OEM dialog offsets can never push
+        // half of the sheet off-screen.
+        if (showOnboarding) {
+            val dismissOnboarding: () -> Unit = {
+                showOnboarding = false
+                container.settingsStore.update { it.copy(onboardingSeen = true) }
+                Unit
+            }
+            OnboardingOverlay(
+                onOpenSelfCheck = {
+                    dismissOnboarding()
+                    tab = "settings"
                 },
-                right = { mod ->
-                    PrimaryButton(
-                        "开始使用",
-                        onClick = {
-                            showOnboarding = false
-                            container.settingsStore.update { it.copy(onboardingSeen = true) }
-                        },
-                        modifier = mod,
-                    )
-                },
+                onDismiss = dismissOnboarding,
             )
-        },
-    ) {
-        NoticeCard(
-            text = "DroidCue 通过 Android 无障碍服务读取当前界面并执行点击、滑动、输入；需要你手动开启无障碍、悬浮窗、通知（实时指令还需麦克风）。不 Root、不 Hook、不绕过系统锁屏安全机制。",
-            tone = PillTone.NEUTRAL,
-        )
-        Spacer(Modifier.height(10.dp))
-        NoticeCard(
-            text = "屏幕树与任务过程中的截图会发送给你在设置中配置的模型供应商；截图仅在内存中使用，不落盘；原始语音音频不保存，语音转写随记录保存在本机。",
-            tone = PillTone.NEUTRAL,
-        )
-        Spacer(Modifier.height(10.dp))
-        NoticeCard(
-            text = "微信（com.tencent.mm）在当前版本是硬保护名单：不读取、不截图、不启动、不操作，命中即失败；银行/支付/密码页不自动操作；发送、删除、支付、修改设置等高风险动作需要你在手机上确认（点击按钮，或直接说/输入「允许」或「拒绝」）。",
-            tone = PillTone.WARN,
-        )
-        Spacer(Modifier.height(10.dp))
-        NoticeCard(
-            text = "请只用于你自己的设备和账号，不要用于批量养号、刷量或抢购等违规场景。你可以在运行页、实时指令页、通知栏或悬浮控制条上随时终止操作。",
-            tone = PillTone.WARN,
-        )
+        }
     }
 
     // Confirmation is global: it must be reachable on any screen and can never be approved by voice/MCP.
     ConfirmationDialog(vm)
+}
+
+@Composable
+private fun OnboardingOverlay(
+    onOpenSelfCheck: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x99101C1E))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+        )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            val maxSheetHeight = maxHeight * 0.92f
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                    .background(DroidCueColors.card)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 16.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 12.dp)
+                            .size(width = 42.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(DroidCueColors.lineStrong)
+                    )
+                    Text("使用前先了解", fontSize = 12.sp, color = DroidCueColors.muted, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "DroidCue 怎么工作",
+                        fontFamily = SerifFamily,
+                        fontSize = 23.sp,
+                        lineHeight = 29.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DroidCueColors.ink,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
+                ) {
+                    NoticeCard(
+                        text = "DroidCue 通过 Android 无障碍服务读取当前界面并执行点击、滑动、输入；需要你手动开启无障碍、悬浮窗、通知（实时指令还需麦克风）。不 Root、不 Hook、不绕过系统锁屏安全机制。",
+                        tone = PillTone.NEUTRAL,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    NoticeCard(
+                        text = "屏幕树与任务过程中的截图会发送给你在设置中配置的模型供应商；截图仅在内存中使用，不落盘；原始语音音频不保存，语音转写随记录保存在本机。",
+                        tone = PillTone.NEUTRAL,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    NoticeCard(
+                        text = "微信（com.tencent.mm）在当前版本是硬保护名单：不读取、不截图、不启动、不操作，命中即失败；银行/支付/密码页不自动操作；发送、删除、支付、修改设置等高风险动作需要你在手机上确认（点击按钮，或直接说/输入「允许」或「拒绝」）。",
+                        tone = PillTone.WARN,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    NoticeCard(
+                        text = "请只用于你自己的设备和账号，不要用于批量养号、刷量或抢购等违规场景。你可以在运行页、实时指令页、通知栏或悬浮控制条上随时终止操作。",
+                        tone = PillTone.WARN,
+                    )
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(DroidCueColors.line)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp),
+                ) {
+                    SheetButtonsRow(
+                        left = { mod ->
+                            SecondaryButton("先看自检", onClick = onOpenSelfCheck, modifier = mod)
+                        },
+                        right = { mod ->
+                            PrimaryButton("开始使用", onClick = onDismiss, modifier = mod)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

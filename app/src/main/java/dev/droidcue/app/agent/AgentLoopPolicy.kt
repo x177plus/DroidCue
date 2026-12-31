@@ -4,6 +4,7 @@ import dev.droidcue.app.accessibility.DynamicScreenPolicy
 import dev.droidcue.app.accessibility.UiSnapshot
 import dev.droidcue.app.accessibility.fingerprintOf
 import dev.droidcue.app.provider.ModelToolCall
+import dev.droidcue.app.task.TaskPauseGate
 import dev.droidcue.app.safety.ProtectedApps
 import dev.droidcue.app.safety.SecureScreenState
 import kotlinx.serialization.json.JsonObject
@@ -27,17 +28,47 @@ internal class AgentTaskBudget(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
     /** H6: absolute deadline in the same monotonic clock domain (0/absent derives from start+duration). */
     deadlineAtMs: Long? = null,
+    /**
+     * Optional cooperative pause gate. Paused time (in the same monotonic [clock] domain) is
+     * excluded from the budget: [deadlineElapsedMs] shifts forward by every paused duration so an
+     * arbitrarily long pause can never expire the task, and [remainingMs]/[confirmationTimeoutMs]
+     * stay frozen while paused.
+     */
+    private val pauseGate: TaskPauseGate? = null,
 ) {
     private val startedAtElapsed: Long = clock()
-    private val effectiveDeadlineMs: Long = deadlineAtMs ?: (startedAtElapsed + maxDurationMs)
-    /** M-01: absolute deadline in this budget's monotonic clock domain. */
-    val deadlineElapsedMs: Long get() = effectiveDeadlineMs
+    private val baseDeadlineMs: Long = deadlineAtMs ?: (startedAtElapsed + maxDurationMs)
+    private val pausedAtStartMs: Long = pauseGate?.pausedMs(startedAtElapsed) ?: 0L
+
+    private fun pausedSinceStartMs(now: Long): Long =
+        if (pauseGate == null) 0L else (pauseGate.pausedMs(now) - pausedAtStartMs).coerceAtLeast(0L)
+
+    /** M-01: absolute deadline in this budget's monotonic clock domain (shifts with pause time). */
+    val deadlineElapsedMs: Long
+        get() = if (pauseGate == null) baseDeadlineMs else baseDeadlineMs + pausedSinceStartMs(clock())
+
+    /**
+     * Deadline in the pause-excluded clock domain ([activeNowMs]) used by local wait timers so a
+     * paused wait does not consume its own timeout.
+     */
+    val activeDeadlineElapsedMs: Long get() = baseDeadlineMs
     var actionCount: Int = 0
         private set
 
     fun nowMs(): Long = clock()
-    fun elapsedMs(): Long = (clock() - startedAtElapsed).coerceAtLeast(0L)
-    fun remainingMs(): Long = effectiveDeadlineMs - clock()
+
+    /** Pause-excluded monotonic clock: suspended time never advances local wait timers. */
+    fun activeNowMs(): Long {
+        val now = clock()
+        return now - pausedSinceStartMs(now)
+    }
+
+    fun elapsedMs(): Long = (activeNowMs() - startedAtElapsed).coerceAtLeast(0L)
+    fun remainingMs(): Long {
+        val now = clock()
+        val deadline = if (pauseGate == null) baseDeadlineMs else baseDeadlineMs + pausedSinceStartMs(now)
+        return deadline - now
+    }
     fun expired(): Boolean = remainingMs() <= 0L
     fun canStartAction(): Boolean = !expired() && actionCount < maxActions
 
@@ -143,6 +174,13 @@ internal object AgentLoopPolicy {
     const val MAX_CONSECUTIVE_ERRORS = 4
     const val MAX_STALE_OBSERVATIONS = 6
 
+    /**
+     * Upper bound of actionless control decisions (plan_routes / next_route / exploration-tree
+     * guard rejections) that are refunded so they never cut into the 30-action decision budget.
+     * Still finite so a model looping on control tools cannot run forever.
+     */
+    const val MAX_CONTROL_DECISIONS = 12
+
     enum class BatchAction { FINISH, EXECUTE, BATCH_LIMIT, TIMEOUT, ACTION_BUDGET_EXHAUSTED }
 
     enum class FailureKind { STALE, OTHER }
@@ -173,10 +211,20 @@ internal object AgentLoopPolicy {
         else -> BatchAction.EXECUTE
     }
 
-    fun successResult(actionSummary: String): String = "上一步：$actionSummary 成功"
+    fun successResult(actionSummary: String, actionDetail: String? = null): String {
+        val detail = actionDetail?.trim()?.takeIf { it.isNotEmpty() }?.take(140)
+        return if (detail == null) "上一步：$actionSummary 成功" else "上一步：$actionSummary $detail 成功"
+    }
 
-    fun failureResult(actionSummary: String, errorText: String, remainingInBatch: Int): String = buildString {
-        append(actionSummary).append(" 失败：").append(errorText)
+    fun failureResult(
+        actionSummary: String,
+        errorText: String,
+        remainingInBatch: Int,
+        actionDetail: String? = null,
+    ): String = buildString {
+        append(actionSummary)
+        actionDetail?.trim()?.takeIf { it.isNotEmpty() }?.take(140)?.let { append(" ").append(it) }
+        append(" 失败：").append(errorText)
         append("。请基于最新快照重新观察后决定下一步。")
         if (remainingInBatch > 0) {
             append("本批剩余 ").append(remainingInBatch).append(" 个动作未执行，请基于最新界面重新规划。")
@@ -200,6 +248,7 @@ internal object AgentLoopPolicy {
         failureError: String?,
         remainingInBatch: Int,
         limitNote: String? = null,
+        lastActionDetail: String? = null,
     ): String {
         val bounded = successes.takeLast(MAX_ACTIONS_PER_BATCH).map { it.replace('\n', ' ').take(80) }
         val parts = mutableListOf<String>()
@@ -214,6 +263,9 @@ internal object AgentLoopPolicy {
         }
         if (!limitNote.isNullOrBlank()) {
             parts += limitNote
+        }
+        lastActionDetail?.trim()?.takeIf { it.isNotEmpty() }?.let { detail ->
+            parts += "最近动作参数：${detail.replace('\n', ' ').take(140)}"
         }
         val tail = when {
             failureAction != null && remainingInBatch > 0 -> "请基于最新界面重新规划。"
@@ -384,6 +436,9 @@ internal class AgentLoopState(
 ) {
     var decisionIndex: Int = 0
         private set
+    /** Refunded actionless control rounds (bounded by [AgentLoopPolicy.MAX_CONTROL_DECISIONS]). */
+    var controlRounds: Int = 0
+        private set
     val actionCount: Int
         get() = budget.actionCount
     private var finishOnlyPending: Boolean = false
@@ -402,11 +457,28 @@ internal class AgentLoopState(
         private set
     var lastFailureText: String? = null
         private set
+    /** Tool + whitelisted args of the most recent call, carried to the next model turn. */
+    var lastActionDetail: String? = null
+        private set
     /** M5: latest known current-screen identity for route control tools (null = unknown). */
     var latestRouteScreenKey: String? = null
         private set
 
     fun hasDecisionBudget(): Boolean = decisionIndex < maxSteps
+
+    /**
+     * A decision round that only processed control tools (plan_routes/next_route) or was rejected
+     * by the exploration-tree guard executed no action: refund its decision slot so the 30-action
+     * budget keeps all 30 real action rounds. Refunding is capped by MAX_CONTROL_DECISIONS; after
+     * the cap such rounds consume the ordinary decision budget again.
+     */
+    fun refundDecisionAsControl() {
+        if (finishOnlyTurnActive) return
+        if (decisionIndex <= 0) return
+        if (controlRounds >= AgentLoopPolicy.MAX_CONTROL_DECISIONS) return
+        decisionIndex--
+        controlRounds++
+    }
 
     /** M3: one final decision is allowed after a budget-trimmed repeat only to call finish. */
     fun canBeginFinishOnlyTurn(): Boolean =
@@ -456,16 +528,24 @@ internal class AgentLoopState(
             finishOnly = finishOnlyTurnActive,
         )
 
-    fun recordSuccess(actionSummary: String, actions: Int = 1) {
+    fun recordSuccess(actionSummary: String, actions: Int = 1, actionDetail: String? = null) {
         budget.recordActions(actions)
         consecutiveErrors = 0
         staleObservations = 0
         lastFailureText = null
-        lastResult = AgentLoopPolicy.successResult(actionSummary)
+        lastActionDetail = actionDetail?.trim()?.takeIf { it.isNotEmpty() }?.take(140)
+        lastResult = AgentLoopPolicy.successResult(actionSummary, lastActionDetail)
     }
 
-    fun recordFailure(actionSummary: String, errorText: String, remainingInBatch: Int, actions: Int = 1) {
+    fun recordFailure(
+        actionSummary: String,
+        errorText: String,
+        remainingInBatch: Int,
+        actions: Int = 1,
+        actionDetail: String? = null,
+    ) {
         budget.recordActions(actions)
+        lastActionDetail = actionDetail?.trim()?.takeIf { it.isNotEmpty() }?.take(140)
         lastFailureText = "${actionSummary}失败：$errorText"
         when (AgentLoopPolicy.classifyFailure(errorText)) {
             AgentLoopPolicy.FailureKind.STALE -> {
@@ -479,7 +559,7 @@ internal class AgentLoopState(
                 staleObservations = 0
             }
         }
-        lastResult = AgentLoopPolicy.failureResult(actionSummary, errorText, remainingInBatch)
+        lastResult = AgentLoopPolicy.failureResult(actionSummary, errorText, remainingInBatch, lastActionDetail)
     }
 
     fun recordBatchSummary(
@@ -504,6 +584,7 @@ internal class AgentLoopState(
             failureError = failureError,
             remainingInBatch = remainingInBatch,
             limitNote = preservedNote,
+            lastActionDetail = lastActionDetail,
         )
     }
 
@@ -517,8 +598,8 @@ internal class AgentLoopState(
     /** Compact host-trusted route state injected into each model turn (null until plan_routes). */
     fun routeStatePrompt(): String? = routeBudget.statusPrompt(actionCount, maxSteps)
 
-    fun observeRouteScreen(screenKey: String?) {
-        if (routeBudget.planned) routeBudget.observeScreen(screenKey)
+    fun observeRouteScreen(screenKey: String?, screenLabel: String? = null) {
+        routeBudget.observeScreen(screenKey, screenLabel)
     }
 
     fun updateRouteScreenKey(screenKey: String?) {
@@ -530,19 +611,46 @@ internal class AgentLoopState(
         latestRouteScreenKey = null
     }
 
-    fun recordRouteProgress(callName: String, screenKey: String?, actionsConsumed: Int) {
-        if (!routeBudget.planned) return
-        if (callName in RouteBudgetPolicy.NON_PROGRESS_TOOLS) return
-        routeBudget.recordActionResult(actionsConsumed, screenKey)
+    /**
+     * Records one action on the exploration tree and returns the effective current node key (null
+     * when the call never creates edges, e.g. wait/wait_for/overlay_control).
+     */
+    fun recordRouteProgress(
+        callName: String,
+        signature: String,
+        actionLabel: String,
+        preKey: String?,
+        screenKey: String?,
+        actionsConsumed: Int,
+        success: Boolean,
+        errorText: String? = null,
+        visualChanged: Boolean? = null,
+        postLabel: String? = null,
+        actionPoint: String? = null,
+        pointSignature: String? = null,
+        transient: Boolean = false,
+    ): String? {
+        if (callName in RouteBudgetPolicy.NON_PROGRESS_TOOLS) return null
+        return routeBudget.recordActionResult(
+            signature = signature,
+            actionLabel = actionLabel,
+            preKey = preKey,
+            postKey = screenKey,
+            actionsConsumed = actionsConsumed,
+            success = success,
+            error = errorText,
+            visualChanged = visualChanged,
+            postLabel = postLabel,
+            actionPoint = actionPoint,
+            pointSignature = pointSignature,
+            transient = transient,
+        )
     }
 
     fun applyRouteNote(note: String) {
         lastResult = note
     }
 
-    fun recordRouteStallLimit(skippedInBatch: Int) {
-        lastResult = AgentLoopPolicy.appendNote(lastResult, routeBudget.stallLimitGuide(skippedInBatch))
-    }
 
     /** Consecutive failure thresholds; snapshot_stale never spends the error budget. */
     fun thresholdFailure(): AgentOutcome? = when {
@@ -623,10 +731,30 @@ internal sealed interface AgentBatchCallResult {
         val toggleAction: Boolean = false,
         /** Post-action screen identity observed by the host, used for route progress tracking. */
         val screenKey: String? = null,
+        /**
+         * Canvas visual progress signal: true = confirmed visual change (PROGRESS), false =
+         * confirmed no visual change (NO_CHANGE on the same node), null = non-canvas/unknown.
+         */
+        val visualChanged: Boolean? = null,
+        /**
+         * True when the outcome is transient/unknown for the exploration tree (snapshot_stale,
+         * readback missing, batch-continuation stop, ambiguous canvas animation/missing
+         * screenshot): no tree edge is recorded, so re-observing and retrying the same action is
+         * never rejected as a repeated edge.
+         */
+        val transient: Boolean = false,
+        /** Post-action observed screen label used for a new tree node. */
+        val postLabel: String? = null,
+        /** Compact action position for canvas edges (tap coordinates / swipe start->end). */
+        val actionPoint: String? = null,
+        /** Compact pixel-free crop signature of the action point region (canvas edges). */
+        val pointSignature: String? = null,
         /** H8-04: true when this batch call really dispatched a device side effect. */
         val dispatched: Boolean = false,
         /** H8-04: true when a real dispatch exists whose final outcome is still unverified. */
         val unverified: Boolean = false,
+        /** Tool + whitelisted args of this call (never snapshotId) for the next model turn. */
+        val actionDetail: String? = null,
     ) : AgentBatchCallResult
 
     data class Terminal(val outcome: AgentOutcome) : AgentBatchCallResult
@@ -703,7 +831,8 @@ internal suspend fun runAgentBatch(
                         "plan_routes 参数无效：${RouteBudgetPolicy.planError(call.arguments) ?: "routes 无效"}",
                     )
                 } else {
-                    state.applyRouteNote(state.routeBudget.plan(routes, screenKey, state.actionCount))
+                    val label = RouteBudgetPolicy.screenLabelOrNull(currentScreen())
+                    state.applyRouteNote(state.routeBudget.plan(routes, screenKey, state.actionCount, label))
                 }
                 return AgentBatchOutcome.Completed(attemptedInBatch)
             }
@@ -748,33 +877,69 @@ internal suspend fun runAgentBatch(
                     AgentOutcome.Failed("max_steps", "达到单任务最大步数 ${state.maxSteps}，任务停止。")
                 )
             AgentLoopPolicy.BatchAction.EXECUTE -> {
-                // Route stall guard: reject before dispatch without consuming actions/error budget
-                // or touching LoopGuard. finish/plan_routes/next_route were handled above.
-                if (state.routeBudget.stalledOut) {
-                    val skipped = calls.size - index
-                    state.recordRouteStallLimit(skipped)
-                    return AgentBatchOutcome.Completed(attemptedInBatch, skipped)
+                // Exploration-tree guard: reject an action signature that already failed / produced
+                // no change on this screen (or a screen with too many ineffective actions) before
+                // dispatch, without consuming action/error budget or touching LoopGuard.
+                // finish/plan_routes/next_route/wait/wait_for were excluded above or below.
+                val preScreen = currentScreen()
+                val preScreenKey = state.latestRouteScreenKey ?: RouteBudgetPolicy.screenKeyOrNull(preScreen)
+                val actionSignature = RouteBudgetPolicy.actionSignature(call, preScreen)
+                val actionLabel = RouteBudgetPolicy.actionLabel(call, preScreen)
+                if (call.name !in RouteBudgetPolicy.NON_PROGRESS_TOOLS) {
+                    state.routeBudget.edgeRepeatMessage(actionSignature, preScreenKey)?.let { guide ->
+                        val skipped = calls.size - index
+                        state.applyRouteNote(guide)
+                        return AgentBatchOutcome.Completed(attemptedInBatch, skipped)
+                    }
                 }
                 attemptedInBatch++
                 when (val result = execute(call)) {
                     is AgentBatchCallResult.Terminal -> return AgentBatchOutcome.Terminal(result.outcome)
                     is AgentBatchCallResult.Step -> {
                         if (result.success) {
-                            state.recordSuccess(result.actionSummary, actions = result.actionsConsumed)
-                            state.recordRouteProgress(call.name, result.screenKey, result.actionsConsumed)
+                            state.recordSuccess(
+                                result.actionSummary,
+                                actions = result.actionsConsumed,
+                                actionDetail = result.actionDetail,
+                            )
+                            val progressKey = state.recordRouteProgress(
+                                callName = call.name,
+                                signature = actionSignature,
+                                actionLabel = actionLabel,
+                                preKey = preScreenKey,
+                                screenKey = result.screenKey,
+                                actionsConsumed = result.actionsConsumed,
+                                success = true,
+                                visualChanged = result.visualChanged,
+                                postLabel = result.postLabel,
+                                actionPoint = result.actionPoint,
+                                pointSignature = result.pointSignature,
+                                transient = result.transient,
+                            )
                             if (call.name == WaitPolicy.TOOL_NAME) {
                                 // M5: waiting may have switched the page; never reuse the old key.
                                 state.invalidateRouteScreenKey()
                             } else if (result.actionsConsumed > 0) {
-                                state.updateRouteScreenKey(result.screenKey)
+                                // Unknown/no-change canvas outcomes must never advance the route
+                                // screen key to a noisy/untracked screenshot hash.
+                                val effectiveKey = if (result.transient || result.visualChanged == false) {
+                                    preScreenKey
+                                } else {
+                                    progressKey ?: result.screenKey
+                                }
+                                state.updateRouteScreenKey(effectiveKey)
                             }
                             successes += result.actionSummary
                             if (result.budgetTrimmed) {
                                 state.grantFinishOnlyTurn(actionsBudgetReached = state.actionCount >= state.maxSteps)
                             }
-                            result.loopStopMessage?.let { message ->
-                                state.recordBatchSummary(successes, null, null, 0)
-                                return AgentBatchOutcome.Stopped(AgentOutcome.Failed("loop_detected", message))
+                            // In planned/exploration-tree mode LoopGuard's fixed no-progress and
+                            // repeated-signature limits are superseded by tree guards + global budget.
+                            if (!state.routeBudget.planned) {
+                                result.loopStopMessage?.let { message ->
+                                    state.recordBatchSummary(successes, null, null, 0)
+                                    return AgentBatchOutcome.Stopped(AgentOutcome.Failed("loop_detected", message))
+                                }
                             }
                         } else {
                             val errorText = result.errorText ?: "未知错误"
@@ -783,12 +948,28 @@ internal suspend fun runAgentBatch(
                                 errorText,
                                 remainingCalls,
                                 actions = result.actionsConsumed,
+                                actionDetail = result.actionDetail,
                             )
-                            state.recordRouteProgress(call.name, result.screenKey, result.actionsConsumed)
+                            state.recordRouteProgress(
+                                callName = call.name,
+                                signature = actionSignature,
+                                actionLabel = actionLabel,
+                                preKey = preScreenKey,
+                                screenKey = result.screenKey,
+                                actionsConsumed = result.actionsConsumed,
+                                success = false,
+                                errorText = errorText,
+                                visualChanged = result.visualChanged,
+                                postLabel = result.postLabel,
+                                actionPoint = result.actionPoint,
+                                pointSignature = result.pointSignature,
+                                transient = result.transient,
+                            )
                             if (call.name == WaitPolicy.TOOL_NAME) {
                                 state.invalidateRouteScreenKey()
                             } else if (result.actionsConsumed > 0) {
-                                state.updateRouteScreenKey(result.screenKey)
+                                val effectiveKey = if (result.transient) preScreenKey else result.screenKey
+                                state.updateRouteScreenKey(effectiveKey)
                             }
                             state.recordBatchSummary(
                                 successes = successes,
@@ -796,8 +977,10 @@ internal suspend fun runAgentBatch(
                                 failureError = errorText,
                                 remainingInBatch = remainingCalls,
                             )
-                            result.loopStopMessage?.let { message ->
-                                return AgentBatchOutcome.Stopped(AgentOutcome.Failed("loop_detected", message))
+                            if (!state.routeBudget.planned) {
+                                result.loopStopMessage?.let { message ->
+                                    return AgentBatchOutcome.Stopped(AgentOutcome.Failed("loop_detected", message))
+                                }
                             }
                             state.thresholdFailure()?.let { return AgentBatchOutcome.Stopped(it) }
                             // Failure aborts the remaining calls in this batch; return to the model.

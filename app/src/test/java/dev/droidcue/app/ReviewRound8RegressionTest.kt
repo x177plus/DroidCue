@@ -14,7 +14,6 @@ import dev.droidcue.app.agent.ExternalToolOutcome
 import dev.droidcue.app.agent.FastCommandKind
 import dev.droidcue.app.agent.FastCommands
 import dev.droidcue.app.agent.LaunchAppPolicy
-import dev.droidcue.app.agent.PlanAction
 import dev.droidcue.app.agent.TextPlanner
 import dev.droidcue.app.agent.WorkflowAiRepairRunner
 import dev.droidcue.app.agent.WorkflowRepairCallbacks
@@ -765,64 +764,6 @@ class ReviewRound8RegressionTest {
             assertFalse(TextPlanner.requiresFullVisualLoop(instruction))
         }
         assertNull(FastCommands.match("点击输入框输入文字"))
-    }
-
-    @Test
-    fun m04ReverseAuthorizationRequiresExplicitObjectFrontAndPreservesLiteralQuotes() {
-        // 点击‘内容’输入‘你好’: only 你好 is an authorized input literal (内容 is a control target).
-        assertEquals(setOf("你好"), TextPlanner.authorizedInputLiterals("点击‘内容’输入‘你好’"))
-        // Explicit 把/将 object-front authorization remains supported.
-        assertEquals(setOf("内容"), TextPlanner.authorizedInputLiterals("把‘内容’填入输入框"))
-        assertEquals(setOf("你好"), TextPlanner.authorizedInputLiterals("将‘你好’输入到搜索框"))
-        // Model returning the control name as input text is rejected as placeholder/needsVision.
-        val rejected = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = "点击‘内容’输入‘你好’",
-        )
-        assertNotNull(rejected)
-        assertTrue(rejected!!.needsVision)
-        assertTrue(rejected.steps.isEmpty())
-        // Model returning the authorized literal is accepted.
-        val accepted = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"你好"}]}""",
-            instruction = "点击‘内容’输入‘你好’",
-        )
-        assertNotNull(accepted)
-        assertFalse(accepted!!.needsVision)
-        assertEquals("你好", accepted.steps.single().text)
-
-        // N-M03: authorized literal match rewrites the real TYPE parameter (no model-added quotes).
-        val stripped = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"“内容”"}]}""",
-            instruction = "输入‘内容’",
-        )
-        assertNotNull(stripped)
-        assertFalse(stripped!!.needsVision)
-        assertEquals(PlanAction.TYPE, stripped.steps.single().action)
-        assertEquals("内容", stripped.steps.single().text)
-
-        // User explicitly requested quotes as content: preserve the user's literal quotes.
-        val nestedQuotes = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"“内容”"}]}""",
-            instruction = "输入““内容””",
-        )
-        assertNotNull(nestedQuotes)
-        assertFalse(nestedQuotes!!.needsVision)
-        assertEquals("“内容”", nestedQuotes.steps.single().text)
-        val nestedQuotesUnwrappedByModel = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = "输入““内容””",
-        )
-        assertNotNull(nestedQuotesUnwrappedByModel)
-        assertFalse(nestedQuotesUnwrappedByModel!!.needsVision)
-        assertEquals("“内容”", nestedQuotesUnwrappedByModel.steps.single().text)
-        val asciiQuotes = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = "输入「\"内容\"」",
-        )
-        assertNotNull(asciiQuotes)
-        assertFalse(asciiQuotes!!.needsVision)
-        assertEquals("\"内容\"", asciiQuotes.steps.single().text)
     }
 
     // ------------------------------------------------------------------

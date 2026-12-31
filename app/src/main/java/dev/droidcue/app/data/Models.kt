@@ -272,6 +272,10 @@ data class TaskRecord(
     val sessionId: String? = null,
     /** H-07: real side effect remains unverified; MCP pause/hold waits for human confirmation. */
     val pendingVerify: Boolean = false,
+    /** Contextual follow-up task that continued/retried a previous task (null for independent tasks). */
+    val continuedFromTaskId: String? = null,
+    /** P3: host-built exploration tree text (success path + failed branches) for run detail display. */
+    val exploreTree: String? = null,
 )
 
 data class RunRecord(
@@ -333,6 +337,17 @@ data class LiveSessionRecord(
 
 enum class RecordKind { TASK, RUN, SEGMENT, LIVE }
 
+/** Lightweight task-memory row metadata for matching without decoding every payload_json. */
+data class TaskMemorySummary(
+    val id: String,
+    val instruction: String,
+    val packageName: String,
+    val expiresAt: Long,
+    val updatedAt: Long,
+    val lastUsedAt: Long?,
+    val useCount: Int,
+)
+
 data class RecordItem(
     val id: String,
     val kind: RecordKind,
@@ -358,6 +373,8 @@ data class RecordItem(
     val session: LiveSessionRecord? = null,
     val childTasks: List<TaskRecord> = emptyList(),
     val recordings: List<RecordedSegment> = emptyList(),
+    /** P3: host-built exploration tree text shown in the record detail. */
+    val exploreTree: String? = null,
 )
 
 data class AuditEntry(

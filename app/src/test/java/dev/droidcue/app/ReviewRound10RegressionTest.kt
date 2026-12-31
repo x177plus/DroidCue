@@ -3,8 +3,6 @@ package dev.droidcue.app
 import dev.droidcue.app.accessibility.CaptureFrameStats
 import dev.droidcue.app.accessibility.ScreenshotPolicy
 import dev.droidcue.app.accessibility.ScreenshotSuccessKind
-import dev.droidcue.app.agent.PlanAction
-import dev.droidcue.app.agent.TextPlanner
 import dev.droidcue.app.agent.WorkflowAiRepairRunner
 import dev.droidcue.app.agent.WorkflowRepairCallbacks
 import dev.droidcue.app.agent.WorkflowRepairOutcome
@@ -316,37 +314,6 @@ class ReviewRound10RegressionTest {
         assertEquals(bPending.instanceId, manager.pending.value?.instanceId)
         assertTrue(manager.approve(instanceId = bPending.instanceId))
         assertEquals(ConfirmationChoice.APPROVED, bChoice.await())
-    }
-
-    // ------------------------------------------------------------------
-    // M-04: ordered authorized literals with colliding normalized values
-    // ------------------------------------------------------------------
-
-    @Test
-    fun m04CollidingAuthorizedLiteralsBindByInputActionOrderInBothDirections() {
-        val first = "第一个输入框输入‘内容’，第二个输入框输入““内容””"
-        val reverse = "第一个输入框输入““内容””，第二个输入框输入‘内容’"
-        val rawTwoTypes = """{"steps":[{"action":"type","text":"内容"},{"action":"type","text":"内容"}]}"""
-
-        val plan1 = TextPlanner.parse(rawTwoTypes, instruction = first)
-        assertNotNull(plan1)
-        assertFalse(plan1!!.needsVision)
-        assertEquals(listOf("内容", "“内容”"), plan1.steps.map { it.text })
-        assertEquals(listOf(PlanAction.TYPE, PlanAction.TYPE), plan1.steps.map { it.action })
-
-        val plan2 = TextPlanner.parse(rawTwoTypes, instruction = reverse)
-        assertNotNull(plan2)
-        assertFalse(plan2!!.needsVision)
-        assertEquals(listOf("“内容”", "内容"), plan2.steps.map { it.text })
-
-        // Ambiguous normalized candidates with mismatched input-step count cannot be bound -> needsVision.
-        val ambiguous = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容"}]}""",
-            instruction = first,
-        )
-        assertNotNull(ambiguous)
-        assertTrue(ambiguous!!.needsVision)
-        assertTrue(ambiguous.steps.isEmpty())
     }
 
     // ------------------------------------------------------------------
@@ -944,101 +911,6 @@ class ReviewRound10RegressionTest {
         assertEquals("B must remain installed", bPending.instanceId, manager.pending.value?.instanceId)
         assertTrue(manager.approve(instanceId = bPending.instanceId))
         assertEquals(ConfirmationChoice.APPROVED, bChoice.await())
-    }
-
-    // ------------------------------------------------------------------
-    // M5-05: colliding authorized literals bind by control target
-    // ------------------------------------------------------------------
-
-    @Test
-    fun m505TextPlannerBindsCollidingLiteralsByTargetInBothDirections() {
-        val instruction = "标题输入‘内容’，正文输入““内容””"
-        val reversedSteps = """{"steps":[{"action":"type","text":"内容","target":"正文"},{"action":"type","text":"内容","target":"标题"}]}"""
-        val plan = TextPlanner.parse(reversedSteps, instruction = instruction)
-        assertNotNull(plan)
-        assertFalse(plan!!.needsVision)
-        assertEquals(listOf("正文", "标题"), plan.steps.map { it.target })
-        assertEquals(listOf("“内容”", "内容"), plan.steps.map { it.text })
-
-        val sameOrder = """{"steps":[{"action":"type","text":"内容","target":"标题"},{"action":"type","text":"内容","target":"正文"}]}"""
-        val plan2 = TextPlanner.parse(sameOrder, instruction = instruction)
-        assertNotNull(plan2)
-        assertFalse(plan2!!.needsVision)
-        assertEquals(listOf("内容", "“内容”"), plan2.steps.map { it.text })
-
-        val swappedInstruction = "正文输入‘内容’，标题输入““内容””"
-        val plan3 = TextPlanner.parse(sameOrder, instruction = swappedInstruction)
-        assertNotNull(plan3)
-        assertFalse(plan3!!.needsVision)
-        assertEquals(listOf("“内容”", "内容"), plan3.steps.map { it.text })
-
-        // Conflicting/unmappable model target cannot be blind-bound by position -> needsVision.
-        val unmappable = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容","target":"备注"},{"action":"type","text":"内容","target":"标题"}]}""",
-            instruction = instruction,
-        )
-        assertNotNull(unmappable)
-        assertTrue(unmappable!!.needsVision)
-        assertTrue(unmappable.steps.isEmpty())
-
-        val duplicateTarget = TextPlanner.parse(
-            """{"steps":[{"action":"type","text":"内容","target":"标题"},{"action":"type","text":"内容","target":"标题"}]}""",
-            instruction = instruction,
-        )
-        assertNotNull(duplicateTarget)
-        assertTrue(duplicateTarget!!.needsVision)
-    }
-
-    @Test
-    fun m505UniqueLiteralCandidatesStillValidateTargetMappingAndReuse() {
-        val instruction = "标题输入‘甲’，正文输入‘乙’"
-        val correct = """{"steps":[{"action":"type","text":"甲","target":"标题"},{"action":"type","text":"乙","target":"正文"}]}"""
-        val correctPlan = TextPlanner.parse(correct, instruction = instruction)
-        assertNotNull(correctPlan)
-        assertFalse(correctPlan!!.needsVision)
-        assertEquals(listOf("标题", "正文"), correctPlan.steps.map { it.target })
-        assertEquals(listOf("甲", "乙"), correctPlan.steps.map { it.text })
-
-        // Different literals swapped to the wrong controls must not pass on a unique candidate.
-        val swapped = """{"steps":[{"action":"type","text":"甲","target":"正文"},{"action":"type","text":"乙","target":"标题"}]}"""
-        val swappedPlan = TextPlanner.parse(swapped, instruction = instruction)
-        assertNotNull(swappedPlan)
-        assertTrue("target/literal mapping conflict must fail closed", swappedPlan!!.needsVision)
-        assertTrue(swappedPlan.steps.isEmpty())
-
-        // Reverse instruction direction: the same model mapping remains valid; the swapped one fails.
-        val reversedInstruction = "正文输入‘乙’，标题输入‘甲’"
-        val reversedPlan = TextPlanner.parse(correct, instruction = reversedInstruction)
-        assertNotNull(reversedPlan)
-        assertFalse(reversedPlan!!.needsVision)
-        assertEquals(listOf("甲", "乙"), reversedPlan.steps.map { it.text })
-        val reversedSwapped = TextPlanner.parse(swapped, instruction = reversedInstruction)
-        assertNotNull(reversedSwapped)
-        assertTrue("reverse direction conflict must fail closed", reversedSwapped!!.needsVision)
-
-        // Omitting targets while swapping step order conflicts with instruction order.
-        val unorderedSwap = """{"steps":[{"action":"type","text":"乙"},{"action":"type","text":"甲"}]}"""
-        val unorderedPlan = TextPlanner.parse(unorderedSwap, instruction = instruction)
-        assertNotNull(unorderedPlan)
-        assertTrue(unorderedPlan!!.needsVision)
-
-        // Same literal for two controls: target mapping still binds both directions and blocks reuse.
-        val sameLiteral = "标题输入‘甲’，正文输入‘甲’"
-        val sameReversed = """{"steps":[{"action":"type","text":"甲","target":"正文"},{"action":"type","text":"甲","target":"标题"}]}"""
-        val samePlan = TextPlanner.parse(sameReversed, instruction = sameLiteral)
-        assertNotNull(samePlan)
-        assertFalse(samePlan!!.needsVision)
-        assertEquals(listOf("正文", "标题"), samePlan.steps.map { it.target })
-        val duplicateSame = """{"steps":[{"action":"type","text":"甲","target":"标题"},{"action":"type","text":"甲","target":"标题"}]}"""
-        val dupSamePlan = TextPlanner.parse(duplicateSame, instruction = sameLiteral)
-        assertNotNull(dupSamePlan)
-        assertTrue(dupSamePlan!!.needsVision)
-
-        // Single unique literal consumed twice is rejected.
-        val duplicateUnique = """{"steps":[{"action":"type","text":"甲","target":"标题"},{"action":"type","text":"甲","target":"正文"}]}"""
-        val dupUniquePlan = TextPlanner.parse(duplicateUnique, instruction = instruction)
-        assertNotNull(dupUniquePlan)
-        assertTrue(dupUniquePlan!!.needsVision)
     }
 
     // ------------------------------------------------------------------

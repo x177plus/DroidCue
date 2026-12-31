@@ -32,6 +32,10 @@ object WebLiveLinePolicy {
 
     fun stopLine(text: String): VoiceLine = VoiceLine(text, "stop")
 
+    fun pauseLine(text: String): VoiceLine = VoiceLine(text, "pause")
+
+    fun resumeLine(text: String): VoiceLine = VoiceLine(text, "resume")
+
     fun confirmLine(text: String): VoiceLine = VoiceLine(text, "confirm")
 }
 

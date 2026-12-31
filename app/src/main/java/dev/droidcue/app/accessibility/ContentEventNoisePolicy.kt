@@ -57,6 +57,24 @@ class ContentEventNoisePolicy(
         return Decision(true, false)
     }
 
+    /**
+     * True when any non-significant foreground animation/noise event was seen within [windowMs]
+     * (or a sustained burst is still active). This is the low-threshold pre-signal for the
+     * snapshot motion policy: a single content/scroll event can already indicate an in-flight
+     * transition even before the three-event burst threshold is reached.
+     */
+    @Synchronized
+    fun isRecentlyActive(
+        packageName: String?,
+        nowMs: Long,
+        windowMs: Long = RECENT_ACTIVITY_WINDOW_MS,
+    ): Boolean {
+        val pkg = packageName?.takeIf { it.isNotBlank() } ?: return false
+        val state = states[pkg] ?: return false
+        if (isBurstActive(pkg, nowMs)) return true
+        return state.lastNoiseAtMs > 0L && nowMs - state.lastNoiseAtMs <= windowMs
+    }
+
     @Synchronized
     fun isBurstActive(packageName: String?, nowMs: Long): Boolean {
         val pkg = packageName?.takeIf { it.isNotBlank() } ?: return false
@@ -88,6 +106,7 @@ class ContentEventNoisePolicy(
     }
 
     companion object {
+        const val RECENT_ACTIVITY_WINDOW_MS: Long = 1_200L
         private val CONTENT_TEXT_MASK =
             AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT or
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE

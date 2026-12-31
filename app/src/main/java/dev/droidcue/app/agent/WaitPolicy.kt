@@ -62,6 +62,8 @@ internal object WaitPolicy {
         /** H-06: monotonic clock; recomputed before and after every slice. */
         clock: () -> Long = { System.nanoTime() / 1_000_000L },
         pause: suspend (Long) -> Unit = ::defaultWaitPause,
+        /** Pause gate check between slices; suspended time does not consume the wait timer. */
+        awaitResume: suspend () -> Unit = {},
     ): Result {
         if (isCancelled()) return Result.Cancelled
         if (remainingBudgetMs != null && remainingBudgetMs <= 0L) return Result.BudgetExhausted
@@ -78,6 +80,8 @@ internal object WaitPolicy {
         val targetDeadline = minOf(requestedDeadline, hardDeadline ?: Long.MAX_VALUE)
         var plannedRemaining = targetMs
         while (plannedRemaining > 0L) {
+            if (isCancelled()) return Result.Cancelled
+            awaitResume()
             if (isCancelled()) return Result.Cancelled
             val now = clock()
             if (hardDeadline != null && now >= hardDeadline) return Result.BudgetExhausted

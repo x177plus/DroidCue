@@ -3,6 +3,9 @@ package dev.droidcue.app
 import android.app.Application
 import android.os.SystemClock
 import dev.droidcue.app.agent.AgentEngine
+import dev.droidcue.app.context.ContextInstructionResolver
+import dev.droidcue.app.context.ContextIntentClassifier
+import dev.droidcue.app.context.ContextScreenBridge
 import dev.droidcue.app.data.AppDatabase
 import dev.droidcue.app.data.SecureStore
 import dev.droidcue.app.data.SettingsStore
@@ -75,9 +78,11 @@ class AppContainer(application: Application) {
     val ocrEngine = PpOcrEngine(application, ocrModelManager)
     val snapshotOcr = SnapshotOcrEnricher(ocrEngine, ocrModelManager, settingsStore)
     val overlayController = TaskOverlayController(application, confirmationManager)
+    val taskMemoryStore = dev.droidcue.app.data.DbTaskMemoryStore(db)
     val agentEngine = AgentEngine(
         settingsStore, secureStore, safetyGate, providerFactory, snapshotOcr,
         overlayEdgeControl = overlayController,
+        taskMemoryStore = taskMemoryStore,
     )
     val liveSessionTitleSummarizer = LiveSessionTitleSummarizer(
         db = db,
@@ -115,7 +120,24 @@ class AppContainer(application: Application) {
         mcpAliasStore = mcpAliasStore,
         mcpIdempotencyStore = mcpIdempotencyStore,
     )
+    init {
+        // P1-5: task_memories writes share TaskEngine's dataClearEpoch + dataWriteLock barrier so
+        // clear-all-data can never be bypassed by an old-generation memory card save/touch.
+        taskMemoryStore.attachBarrier(taskEngine)
+    }
     val liveInstructionClassifier = LiveInstructionClassifier(providerFactory, settingsStore)
+    val contextIntentClassifier = ContextIntentClassifier(providerFactory, settingsStore)
+    val contextInstructionResolver = ContextInstructionResolver(
+        stateProvider = { taskEngine.contextState.current() },
+        epochProvider = { taskEngine.currentDataEpoch() },
+        screenProvider = { ContextScreenBridge.current() },
+        classifier = contextIntentClassifier,
+    )
+    val liveInstructionRouter = dev.droidcue.app.task.LiveInstructionRouter(
+        taskEngine,
+        liveInstructionClassifier,
+        contextInstructionResolver,
+    )
     val webLiveSession: WebLiveSession = WebLiveSession(
         taskEngine,
         recordingController,
@@ -124,6 +146,7 @@ class AppContainer(application: Application) {
         liveSessionTracker,
         realtimeActive = { realtimeSessionManager.isActive() },
         liveReservation = liveSessionReservation,
+        contextResolver = contextInstructionResolver,
     )
     val workflowRecorder = WorkflowRecorder(application, db, dataBarrier = taskEngine)
     val workflowDraftGenerator = WorkflowDraftGenerator(settingsStore, providerFactory)
@@ -144,6 +167,7 @@ class AppContainer(application: Application) {
         liveClassifier = liveInstructionClassifier,
         liveSessionTracker = liveSessionTracker,
         liveReservation = liveSessionReservation,
+        contextResolver = contextInstructionResolver,
     )
     val webLiveAudioManager = WebLiveAudioManager(
         webLiveActive = { webLiveSession.active() },

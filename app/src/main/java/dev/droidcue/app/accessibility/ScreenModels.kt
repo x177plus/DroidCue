@@ -176,6 +176,14 @@ data class UiSnapshot(
      */
     val dynamicContent: Boolean = false,
     /**
+     * True when motion or a transition was observed while this snapshot was captured (recent
+     * animation events, content changes during capture, or a window version change). Ordinary
+     * actions may use live moved-target resolution or one conditional fresh-capture refinement;
+     * a short bounded post-capture probe may turn this false when the page fingerprint is still
+     * identical. Sustained animated pages also keep [dynamicContent] true.
+     */
+    val unsettled: Boolean = false,
+    /**
      * True when the captured page (DroidCue's own UI) contains secret controls such as API key
      * fields, Bearer Token, web access code or lock credentials. Their elements are filtered out
      * of [elements]/[pageText]; this flag lets execution paths attribute generic reveal/copy/refresh
@@ -288,6 +296,9 @@ data class UiSnapshot(
         appendLine("屏幕: ${width}x${height}, rotation=$rotation, snapshot_id=$id")
         if (windowPackages.isNotEmpty()) appendLine("可见窗口包名: ${windowPackages.joinToString(", ")}")
         if (busy) appendLine("界面可能仍在加载")
+        if (unsettled || dynamicContent) {
+            appendLine("本次观察时界面可能有动画或切换，目标位置可能仍在变化；若目标被遮挡或看不清可先调用 wait 后重新观察，使用元素编号点击会自动跟随目标当前位置。")
+        }
         if (secureBlocked) appendLine("截图不可用（FLAG_SECURE 或系统限制），仅使用界面树")
         else if (secureState == SecureScreenState.UNPROBED) appendLine("本轮未探测截图能力，禁止使用坐标手势，仅可使用界面树元素动作")
         if (hasSensitiveField) appendLine("检测到密码/验证码输入框（已过滤，不要尝试读取或输入）")
@@ -419,6 +430,26 @@ sealed class ActionResult {
     ) : ActionResult()
 }
 
+private val COUNTDOWN_TOKEN = Regex("""(?i)[（(]\s*\d{1,4}\s*(?:s|sec|秒)\s*[)）]""")
+
+internal fun normalizeCountdownText(value: String): String =
+    if (COUNTDOWN_TOKEN.containsMatchIn(value)) COUNTDOWN_TOKEN.replace(value, "()") else value
+
+internal fun ScreenElement.hasCountdownToken(): Boolean =
+    COUNTDOWN_TOKEN.containsMatchIn(text) ||
+        COUNTDOWN_TOKEN.containsMatchIn(description) ||
+        COUNTDOWN_TOKEN.containsMatchIn(hint) ||
+        COUNTDOWN_TOKEN.containsMatchIn(labelHint)
+
+/**
+ * True when the page shows a ticking countdown label (e.g. system permission dialog's
+ * "禁止（5s）"). Such countdowns update every second while buttons/layout stay the same, so their
+ * numeric seconds and the small width-driven button bounds changes must not invalidate a
+ * just-observed snapshot during pre-dispatch verification.
+ */
+internal fun UiSnapshot.hasCountdownVolatileText(): Boolean =
+    elements.any { it.source != "ocr" && it.hasCountdownToken() }
+
 /**
  * Page-context identity used by POST_DISPATCH (B3):
  * - every NON-target element contributes its full stable page identity, INCLUDING clickable/editable
@@ -476,10 +507,10 @@ fun pageContextEvidence(
                     semantic = true
                 }
                 append("N\u0001")
-                append(element.text).append('\u0001')
-                append(element.description).append('\u0001')
-                append(element.hint).append('\u0001')
-                append(element.labelHint).append('\u0001')
+                append(normalizeCountdownText(element.text)).append('\u0001')
+                append(normalizeCountdownText(element.description)).append('\u0001')
+                append(normalizeCountdownText(element.hint)).append('\u0001')
+                append(normalizeCountdownText(element.labelHint)).append('\u0001')
                 append(element.viewId).append('\u0001')
                 append(element.className).append('\u0001')
                 append(element.packageName).append('\u0001')
@@ -525,10 +556,11 @@ fun fingerprintOf(packageName: String, elements: List<ScreenElement>, includeChe
     val raw = buildString {
         append(packageName).append('|')
         elements.forEach {
-            append(it.text).append('\u0001')
-            append(it.description).append('\u0001')
-            append(it.hint).append('\u0001')
-            append(it.labelHint).append('\u0001')
+            val countdown = it.hasCountdownToken()
+            append(normalizeCountdownText(it.text)).append('\u0001')
+            append(normalizeCountdownText(it.description)).append('\u0001')
+            append(normalizeCountdownText(it.hint)).append('\u0001')
+            append(normalizeCountdownText(it.labelHint)).append('\u0001')
             append(it.viewId).append('\u0001')
             append(it.className).append('\u0001')
             append(it.packageName).append('\u0001')
@@ -540,7 +572,9 @@ fun fingerprintOf(packageName: String, elements: List<ScreenElement>, includeChe
             append(it.scrollable).append('\u0001')
             append(it.editable).append('\u0001')
             append(it.checkable).append('\u0001')
-            append(it.boundsText).append('\u0001')
+            // Countdown labels re-measure every second; their 1-2px width-driven bounds churn
+            // must not invalidate an otherwise identical dialog.
+            append(if (countdown) "" else it.boundsText).append('\u0001')
         }
     }
     val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
